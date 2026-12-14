@@ -22,7 +22,7 @@
 
 ---
 
-## 二、核心架构哲学（四大基石）
+## 二、核心架构哲学（五大基石）
 
 1. **B-C 两层知识体系与零树复制视图**：
    - 取消独立公共标准层，平台默认公开课 $B_0$ 本身作为标准课程模板，机构课程 $B_x$ 通过 `template_course_id` 派生并独立演进。
@@ -90,7 +90,7 @@ com.zxh
 ## 五、全系统 11 条冻结工程与领域铁律（总索引）
 
 1. **定位与 2C2G 底座**：纯后端核心引擎重建；PG 16 全家桶 + Redis 7 (`64MB`) + `StoragePort` 抽象。
-2. **技术栈与 AI 边界**：Java 21 + Spring Boot 4.2.0 + Spring AI Alibaba 2.1.0.0（仅 `ChatClient`/`EmbeddingModel`，禁重微服务组件）+ 原生 MyBatis 4.0+（自定义 `pgvector TypeHandler`，禁黑盒 `VectorStore`）+ 统一 `AI Port` 含故障注入/压测 Mock 开关。
+2. **技术栈与 AI 边界**：Java 21 + Spring Boot 4.2.0 + Spring AI 2.1.0 / Spring AI Alibaba 2.1.0.0（仅 `ChatClient`/`EmbeddingModel` 与显式排除 `spring-ai-rag` 后的轻量 `graph-core` `StateGraph`，禁重微服务组件与黑盒 `VectorStore`）+ 原生 MyBatis 4.0+（自定义 `pgvector TypeHandler`）+ 统一 `AiPort`（Resilience4j 保护壳，`src/main/java` 零生产 Mock 类，故障演练桩仅放 `src/test/java`）。
 3. **域 1 瘦身与统一引用**：B-C 两层（5 表）；`C_Ext` 单层挂载禁嵌套；下游 6 表统一非空 `(target_node_type, target_node_id)` + 节点软归档不物理删 + Java 领域层统一校验。
 4. **域 2 分类门禁与切片拆表**：保留 `Material` 三态分类门禁；`MaterialItem` 与 `MaterialChunk` 严格拆表；纯 Java 解析（MD/TXT/PDFBox/POI-DOCX）+ 预留 `ParserPort`。
 5. **2C2G 解析防爆与防重**：单文件 `<= 10MB`、Worker 并发 `<= 2`、PDFBox 临时文件缓冲、扫描 PDF 空文本/乱码前置拦截；上传防重走 PG `(enrollment_id, file_sha256)` 唯一索引 + Redis `SET NX EX` 短时防连点，拒绝伪 Lua。
@@ -119,7 +119,7 @@ com.zxh
 
 ## 七、权威文档索引
 
-- [`docs/design/01-需求拆解与业务流程.md`](./01-需求拆解与业务流程.md) — 8 条核心业务链路与端到端状态流转（v1.0）
-- [`docs/design/02-领域建模与业务对象边界.md`](./02-领域建模与业务对象边界.md) — 四大业务域对象职责、算法规则与不变量（v1.0）
-- [`docs/design/03-逻辑数据建模与约束设计.md`](./03-逻辑数据建模与约束设计.md) — 20 张逻辑表清单、PostgreSQL 索引与并发事务约束（v1.0）
+- [`docs/design/01-需求拆解与业务流程.md`](./01-需求拆解与业务流程.md) — 8 条核心业务链路与端到端状态流转（v1.1）
+- [`docs/design/02-领域建模与业务对象边界.md`](./02-领域建模与业务对象边界.md) — 四大业务域对象职责、算法规则与不变量（v1.1）
+- [`docs/design/03-逻辑数据建模与约束设计.md`](./03-逻辑数据建模与约束设计.md) — 20 张逻辑表清单、PostgreSQL 索引与并发事务约束（v1.1）
 - [`.trellis/spec/collaboration-and-coaching-guide.md`](../../.trellis/spec/collaboration-and-coaching-guide.md) — 渐进式协作、高价值编码训练与答辩验收规范

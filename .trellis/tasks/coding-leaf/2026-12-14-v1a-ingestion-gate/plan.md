@@ -1,132 +1,120 @@
 # Plan: v1a-ingestion-gate (V1a — 极简 B0 选课骨架 + 材料秒级上传防重 + `MaterialIngestionGraph` 前置乱码门禁与人机分类断点)
 
-> **所处垂直路线位置**：`M0（已完成 36/36） → V1a（本片） → V1b（AI 语义拆解/挂载 + 1024 维混合 RAG） → V1c（独立模块学习总控 Agent 骨架 + 首批标准 Tool） → V2（蓝图出题质检 StateGraph + 批改/证据账本/双分支建议） → V3（定制 Markdown 讲解原子翻转） → V4（多机构隔离 + 2C2G 压测收官）`  
-> **上游权威设计**：[`docs/design/00-总体PRD与技术架构基线.md`](../../../../docs/design/00-总体PRD与技术架构基线.md)（v1.1）· [`docs/design/01-需求拆解与业务流程.md`](../../../../docs/design/01-需求拆解与业务流程.md)（v1.1）· [`docs/design/03-逻辑数据建模与约束设计.md`](../../../../docs/design/03-逻辑数据建模与约束设计.md)
-
----
+> **所处垂直路线位置**：`M0（已完成 36/36，本片小步补齐 onDeadLetter 死信回调钩子） → V1a（本片） → V1b（AI 语义拆解/挂载 + 1024 维混合 RAG） → V1c（独立模块学习总控 Agent 骨架 + 首批标准 Tool） → V2（蓝图出题质检 StateGraph + 批改/证据账本/双分支建议） → V3（定制 Markdown 讲解原子翻转） → V4（多机构隔离 + 2C2G 压测收官）`  
+> **上游权威设计**：[`docs/design/00-总体PRD与技术架构基线.md`](../../../../docs/design/00-总体PRD与技术架构基线.md)（v1.1）· [`docs/design/01-需求拆解与业务流程.md`](../../../../docs/design/01-需求拆解与业务流程.md)（v1.1）· [`docs/design/02-领域建模与业务对象边界.md`](../../../../docs/design/02-领域建模与业务对象边界.md)（v1.1）· [`docs/design/03-逻辑数据建模与约束设计.md`](../../../../docs/design/03-逻辑数据建模与约束设计.md)（v1.1）
 
 ## 本片目标与改动（仅 1 个可独立验证的最小垂直闭环）
 
-让用户首次能端到端体验 ZXH-Study 的核心材料入口与 AI-Native 工作流编排：**登录选修默认公开课 $B_0$ → 上传真实 `MD / TXT / PDF / DOCX` 文档（秒级落盘防重入队）→ `async_jobs` 驱动 `spring-ai-alibaba-graph-core` (`StateGraph`) 执行前 2 阶段流水线（纯 Java 文本提取与扫描件 0-Token 乱码拦截 → DeepSeek AI 三态分类核验与 `AWAITING_CONFIRM` 人机确认断点）→ 用户确认标签后原子续跑通过门禁**，同时为 `V1b` 预留零重写接入后 2 阶段（语义拆解 + 1024 维向量化）的清晰图边扩展点。
+让用户首次能端到端体验 ZXH-Study 的核心材料入口与 AI-Native 工作流编排：**登录选修默认公开课 $B_0$ → 上传真实 `MD / TXT / PDF / DOCX` 文档（单遍流式算 SHA-256 写独立 `UUID` 路径防重入队）→ `async_jobs` 驱动 `spring-ai-alibaba-graph-core` (`StateGraph`) 执行前 2 阶段流水线（纯 Java 文本提取、0-Token 损坏/扫描乱码拦截与 `.parsed.json` 旁路草稿缓存 → 头中尾三段采样 DeepSeek AI 三态分类核验与 `AWAITING_CONFIRM` 人机确认断点）→ 用户确认标签后按新版本号 `bizKey` 原子续跑直达 `CLASSIFICATION_READY`**，同时补齐 `async_jobs` 转入 `DEAD_LETTER` 时的统一 `onDeadLetter` 业务回写闭环，为 `V1b` 预留零重写、零重解析接入后 2 阶段（语义拆解 + 1024 维向量化）的清晰图边扩展点。
 
 ```mermaid
 flowchart TD
-    Upload["POST /api/v1/enrollments/{id}/materials<br/>(<=10MB, MD/TXT/PDF/DOCX, Redis SET NX EX + PG SHA256防重)"] -->|"1. StoragePort 写本地卷<br/>2. 短事务写 materials + async_jobs<br/>(DB 失败补偿删存储文件)"| Queue[("M0.3 PG async_jobs<br/>job_type = MATERIAL_PARSE")]
-    Queue -->|"Worker (并发<=2, 事务外执行)<br/>恢复 MDC traceId"| N1["StateGraph Node 1: extract_and_gate<br/>ParserPort(PDFBox临时文件缓冲/POI/MD)<br/>+ 纯 Java TextQualityGate"]
-    N1 -->|"空文本/乱码率超标<br/>(0 LLM Token)"| Fail["Node: mark_failed<br/>parsing_status=FAILED<br/>MATERIAL_SCANNED_PDF_UNSUPPORTED"]
-    N1 -->|"质量通过 且 status=USER_CONFIRMED<br/>(人工确认后重入队续跑)"| Ready["Node: mark_classification_ready<br/>workflow_stage=CLASSIFICATION_READY<br/>(V1b 在此处直连 Node 3&4)"]
-    N1 -->|"质量通过 且 status=PENDING_CHECK"| N2["StateGraph Node 2: classify_and_triage<br/>调 M0.4 AiPort.chatForObject<br/>(截取前 2000 字预览 + 标题)"]
-    N2 -->|"aiTag == userInitialTag<br/>且 confidence >= 0.60"| AutoPass["Node: mark_auto_passed<br/>AUTO_PASSED + confirmed_tag<br/>-> CLASSIFICATION_READY"]
-    N2 -->|"标签不一致 或 低置信度"| Pause["Node: pause_awaiting_confirm<br/>AWAITING_CONFIRM + NOT_STARTED<br/>(挂起人机断点, 当前 Job 正常结束)"]
-    Pause -.->|"POST /api/v1/materials/{id}/confirm-classification<br/>CAS(version_no) -> USER_CONFIRMED + QUEUED + 重入队"| Queue
+    Upload["POST /api/v1/enrollments/{id}/materials<br/>(<=10MB, 单遍流式SHA256写UUID路径, Redis防连点 + PG防重)"] -->|"短事务写 materials(PENDING_CHECK, QUEUED, v1)<br/>+ async_jobs(bizKey=material:id:v1)<br/>(冲突或失败仅删本次UUID文件)"| Queue[("M0.3 PG async_jobs<br/>job_type = MATERIAL_PARSE")]
+    Queue -->|"Worker (并发<=2, 事务外执行)<br/>恢复 MDC traceId"| N1["StateGraph Node 1: extract_and_gate<br/>优先复用 .parsed.json 草稿，否则经 ParserPort 抽取<br/>+ TextQualityGate 质检并写 .parsed.json 草稿"]
+    N1 -->|"损坏/加密 或 空文本/乱码超标<br/>(0 LLM Token, 非重试)"| Fail["Node: mark_failed<br/>parsing_status=FAILED<br/>UNREADABLE_OR_CORRUPTED / SCANNED_PDF_UNSUPPORTED"]
+    N1 -->|"质检通过 且 classification_status=USER_CONFIRMED<br/>(人工确认后读 .parsed.json 秒级续跑)"| Ready["Node: mark_classification_ready<br/>parsing_status=CLASSIFICATION_READY<br/>(V1b 在此处直连 DECOMPOSING -> EMBEDDING)"]
+    N1 -->|"质检通过 且 classification_status=PENDING_CHECK"| N2["StateGraph Node 2: classify_and_triage<br/>调 M0.4 AiPort.chatForObject<br/>(头800+中600+尾600三段采样 + 标题)"]
+    N2 -->|"aiTag == userInitialTag<br/>且 confidence >= 0.60"| AutoPass["Node: mark_auto_passed<br/>AUTO_PASSED + confirmed_tag<br/>-> parsing_status=CLASSIFICATION_READY"]
+    N2 -->|"标签不一致 或 低置信度"| Pause["Node: pause_awaiting_confirm<br/>classification_status=AWAITING_CONFIRM<br/>parsing_status=AWAITING_CONFIRM (当前Job正常结束)"]
+    Pause -.->|"POST /api/v1/materials/{id}/confirm-classification<br/>CAS(version_no+1) -> USER_CONFIRMED + QUEUED<br/>新 bizKey=material:id:v{newVer} 入队防吞单"| Queue
+    Queue -.->|"重试耗尽 或 租约超时回收(LIMIT 50 + RETURNING)<br/>触发 AsyncJobHandler.onDeadLetter"| DeadSync["短事务同步回写<br/>materials.parsing_status=FAILED"]
 ```
 
 ### 核心设计（严守 2C2G、四层 ArchUnit、真实调用优先与零生产 Mock）
 
 1. **依赖增量（`backend/pom.xml`）**：
-   - `com.alibaba.cloud.ai:spring-ai-alibaba-graph-core`（由已有 `spring-ai-alibaba-bom:2.1.0.0` 管理版本，**首步核验零引入 Nacos/Dubbo/VectorStore 且兼容 Spring Boot 4.2**）；
-   - `org.apache.pdfbox:pdfbox`（`3.0.x`，强制采用 `Loader.loadPDF(..., IOUtils.createTempFileOnlyStreamCache())` 临时文件缓冲防 2C2G 堆 OOM）；
-   - `org.apache.poi:poi-ooxml`（`5.x`，纯 Java 解析 `.docx`）。
-2. **Flyway DDL（`V4__init_v1a_course_and_materials.sql`）**：
-   - 按 `03` 物理建模建 4 张最小必需表（全表主键 `BIGINT GENERATED BY DEFAULT AS IDENTITY`，时间列 `TIMESTAMPTZ`，数值 `NUMERIC(5,4)`）：
-     - `course_instances`（含 `CHECK` 约束区分 `PLATFORM_PUBLIC` 与 `INSTITUTION`）+ 预置 1 门默认公开课 $B_0$（如《计算机核心基础与数据结构》）；
-     - `course_nodes`（含软归档列 `is_archived / archived_at`）+ 预置 $B_0$ 最小章节/知识点种子树（2~3 章、6~8 个知识点，供后续 V1b 节点挂载与 V2 出题直接复用）；
+   - `com.alibaba.cloud.ai:spring-ai-alibaba-graph-core`（由已有 `spring-ai-alibaba-bom:2.1.0.0` 管理版本，**显式 `<exclusion>` 排除 `org.springframework.ai:spring-ai-rag` 以连根阻断 `spring-ai-vector-store` 传递混入**，首步跑 `mvn dependency:tree` 实测确认零 Nacos/Dubbo/VectorStore）；
+   - `org.apache.pdfbox:pdfbox`（`3.0.x`，强制 `Loader.loadPDF(..., IOUtils.createTempFileOnlyStreamCache())` 并在 `try-with-resources` 内严格关闭防 `/tmp` 泄漏与堆 OOM）；
+   - `org.apache.poi:poi-ooxml`（`5.x`，纯 Java 解析 `.docx`，保留 `ZipSecureFile` 防压缩炸弹并限制单文档最大提取 `200,000` 字符）。
+2. **`M0.3` 死信统一回调小步升级（一劳永逸闭环 V1/V2/V3 异步终态同步）**：
+   - `AsyncJobHandler` 新增默认方法 `default void onDeadLetter(AsyncJob job, String errorCode, String errorMessage) {}`（完全向后兼容既有 36 个测试）；
+   - `AsyncJobWorker` 在异常重试耗尽执行 `markDeadLetter` 成功后，立即调用 `handler.onDeadLetter(...)`；
+   - `AsyncJobMapper.xml` 的 `reclaimExpiredLeases` 升级为 `WITH expired AS (SELECT job_id FROM async_jobs WHERE status = 'RUNNING' AND lease_until < NOW() ORDER BY lease_until ASC LIMIT 50 FOR UPDATE SKIP LOCKED) UPDATE async_jobs ... RETURNING *`，既限制单批回收行数防内存尖峰，又将刚转入 `DEAD_LETTER` 的超时任务原子返回给 `AsyncJobWorker` 触发 `handler.onDeadLetter(...)`。
+3. **Flyway DDL（`V4__init_v1a_course_and_materials.sql`）**：
+   - 按 `03`（v1.1）建 4 张最小必需表（主键 `BIGINT GENERATED BY DEFAULT AS IDENTITY`，时间 `TIMESTAMPTZ`，置信度 `NUMERIC(5,4)`）：
+     - `course_instances`（含 `CHECK` 区分 `PLATFORM_PUBLIC` 与 `INSTITUTION`）+ 预置 1 门默认公开课 $B_0$（《计算机核心基础与数据结构》）；
+     - `course_nodes`（含软归档列 `is_archived / archived_at`）+ 预置 $B_0$ 最小章节/知识点种子树（2~3 章、6~8 个知识点）；
      - `student_enrollments`（`UNIQUE(student_id, course_instance_id)` + `preference_jsonb JSONB NOT NULL DEFAULT '{}'::jsonb`）；
-     - `materials`（`UNIQUE(enrollment_id, file_sha256)`、`CHECK (file_size_bytes > 0 AND file_size_bytes <= 10485760)`、三态分类列 `user_initial_tag / ai_inferred_tag / ai_confidence / ai_infer_reason / confirmed_tag / classification_status`、解析状态列 `parsing_status / workflow_stage / failure_code / failure_reason / version_no`）。
-   - *说明*：`workflow_stage`（`UPLOADED / EXTRACTED / AWAITING_CLASSIFICATION_CONFIRM / CLASSIFICATION_READY / FAILED`）显式记录 `MaterialIngestionGraph` 当前所处阶段，保持 `classification_status` 与 `parsing_status` 与 `docs/design/03` 完全一致。
-3. **领域层纯 Java 模型、算法与插座（`com.zxh.domain`，零框架依赖）**：
-   - 领域模型与强类型枚举：
+     - `materials`：**两列正交状态机**（砍掉冗余的第 3 状态列），包含 `UNIQUE(enrollment_id, file_sha256)`、`CHECK (file_size_bytes > 0 AND file_size_bytes <= 10485760)`、三态分类列（`user_initial_tag / ai_inferred_tag / ai_confidence / ai_infer_reason / confirmed_tag / classification_status`）、全流水线进度列 `parsing_status`（`QUEUED / EXTRACTING / CLASSIFYING / AWAITING_CONFIRM / CLASSIFICATION_READY / DECOMPOSING / EMBEDDING / COMPLETED / FAILED`）、`failure_code / failure_reason / version_no`，以及**数据库级分类前置门禁硬约束**：
+       `CONSTRAINT ck_materials_classification_gate CHECK (parsing_status NOT IN ('CLASSIFICATION_READY', 'DECOMPOSING', 'EMBEDDING', 'COMPLETED') OR (classification_status IN ('AUTO_PASSED', 'USER_CONFIRMED') AND confirmed_tag IS NOT NULL))`。
+4. **领域层纯 Java 模型、算法与插座（`com.zxh.domain`，零框架依赖）**：
+   - `ErrorCode` 新增 `MATERIAL_UNREADABLE_OR_CORRUPTED("MATERIAL_UNREADABLE_OR_CORRUPTED", 422, "文档损坏、格式不受支持或已加密，请上传可正常打开的无密码文档", false)`（与扫描版 PDF 提示清晰区分，且 `retryable=false`）；
+   - 领域模型与枚举：
      - `domain/course/{CourseInstance,CourseNode,StudentEnrollment,SpaceType,CourseStatus,CourseNodeType,EnrollStatus}`；
-     - `domain/material/{Material,MaterialFileType,MaterialTag,ClassificationStatus,ParsingStatus,MaterialWorkflowStage}`（`MaterialTag` 如 `LECTURE_NOTES / EXERCISE_SHEET / WRONG_QUESTION_RECORD / REFERENCE_DOC`）；
-     - **纯函数质量门禁 `domain/algorithm/TextQualityGate`**：零框架纯算法核，计算有效字符数、空文本判定、不可见控制符/替换符 `U+FFFD`/非法乱码占比阈值，支持独立纯单测验证，拦截扫描版空白或乱码 PDF。
+     - `domain/material/{Material,MaterialFileType,MaterialTag,ClassificationStatus,ParsingStatus,ParsedDocument,ParsedSection}`；
+     - **纯函数质量门禁与采样器 `domain/algorithm/TextQualityGate`**：
+       1. 仅统计不可见控制字符（排除 `\n \r \t`）、替换符 `U+FFFD` 与字体 CMap 丢失高发的私用区字符（`U+E000..U+F8FF`）占比，结合最低有效字符数判定，避免误杀含大量数学公式/代码符号的讲义或图文 PPT 导出 PDF；
+       2. 提供纯函数 `buildClassificationSample(ParsedDocument doc, int maxChars)`：全文 `<= 2000` 字原样返回，超长时按 **「头 800 字 + 中段 600 字 + 尾段 600 字」** 均匀采样拼接，消除封面目录页误导。
    - 新增领域插座（`domain/port/`）：
-     - `StoragePort`：`put(String objectKey, InputStream content, long sizeBytes)`、`openStream(String objectKey)`、`deleteQuietly(String objectKey)`（支持后续无缝切云 OSS）；
-     - `ParserPort`：`ParsedDocument extract(MaterialFileType fileType, InputStream content)`（预留未来 OCR/VLM 扩展口）；
-     - `UploadDedupLockPort`：`boolean tryAcquire(String dedupKey, Duration ttl)`（基于 Redis 原生 `SET NX EX`，拒绝伪 Lua）；
+     - `StoragePort`（支持流式写入同时计算 SHA-256 或写入指定 `objectKey`、读取流、`exists`、写入/读取旁路文本、`deleteQuietly`）；
+     - `ParserPort`：`ParsedDocument extract(MaterialFileType fileType, InputStream content)`（保留页码/段落 `sourceLocator` 结构供 `V1b` 直接消费）；
+     - `UploadDedupLockPort`：`boolean tryAcquire(String dedupKey, Duration ttl)`（基于 Redis 原生 `SET NX EX`）；
      - `CourseRepositoryPort`、`EnrollmentRepositoryPort`、`MaterialRepositoryPort`。
-4. **基础设施适配器（`com.zxh.infrastructure`）**：
-   - `LocalDiskStorageAdapter implements StoragePort`：流式写入本地持久化目录（路径防目录穿越校验），供上传与解析读取；
+5. **基础设施适配器（`com.zxh.infrastructure`）**：
+   - `LocalDiskStorageAdapter implements StoragePort`：流式写入本地持久化卷（严格校验防路径穿越）；
    - `ApacheDocumentParserAdapter implements ParserPort`：
-     - `MD / TXT`：UTF-8 流式读取（带体积上限防护）；
-     - `PDF`：Apache PDFBox 3.0 `Loader.loadPDF(file, IOUtils.createTempFileOnlyStreamCache())` + `PDFTextStripper`（按页抽取，严禁一次性把整本 PDF 缓冲塞进 JVM 堆）；
-     - `DOCX`：Apache POI `XWPFDocument` 抽取段落与表格文本；
-   - `RedisUploadDedupAdapter implements UploadDedupLockPort`：原生 `StringRedisTemplate.opsForValue().setIfAbsent(key, "1", ttl)`（`SET NX EX 10s` 短时防连点）；
-   - MyBatis Mapper & XML：`CourseMapper.xml`、`EnrollmentMapper.xml`、`MaterialMapper.xml`（显式 CAS `WHERE material_id = #{materialId} AND student_id = #{studentId} AND version_no = #{expectedVersion}`）。
-5. **应用层编排与 `MaterialIngestionGraph`（`com.zxh.application`）**：
-   - `CourseEnrollmentService`：查询公开课 $B_0$ 树、幂等选课（`studentId` 强制来自 `AuthenticatedUser`）、校验选课归属；
+     - `MD / TXT`：UTF-8 流式读取；
+     - `PDF`：PDFBox 3.0 `Loader.loadPDF(..., IOUtils.createTempFileOnlyStreamCache())` + 按页 `PDFTextStripper`（产出页码 `page:N` 锚点）；捕获加密 `InvalidPasswordException` 与损坏异常统一映射为 `BizException(ErrorCode.MATERIAL_UNREADABLE_OR_CORRUPTED)`；
+     - `DOCX`：Apache POI `XWPFDocument` 按段落/表格流式累计（上限 `200,000` 字符即安全截断），捕获伪造后缀 `NotOfficeXmlFileException / OLE2NotOfficeXmlFileException` 及压缩异常统一映射为 `MATERIAL_UNREADABLE_OR_CORRUPTED`；
+   - `RedisUploadDedupAdapter implements UploadDedupLockPort`：原生 `SET NX EX 10s`；
+   - MyBatis Mapper & XML：`CourseMapper.xml`、`EnrollmentMapper.xml`、`MaterialMapper.xml`（显式 `version_no` CAS 条件更新）。
+6. **应用层编排与 `MaterialIngestionGraph`（`com.zxh.application`）**：
+   - `CourseEnrollmentService`：查询公开课 $B_0$ 大纲树、幂等选课、归属校验；
    - `MaterialUploadService`：
-     - 校验 `enrollmentId` 归属当前登录 `studentId`（防水平越权）；
-     - 校验文件后缀/魔数与体积 `1B <= size <= 10MB`（超限返 `413 MATERIAL_TOO_LARGE`）；
-     - 计算流式 SHA-256 → Redis `SET NX EX` 短时防连点（冲突返 `409 CONFLICT`）→ `StoragePort.put(...)` 写盘（**在 DB 事务外执行**）；
-     - 短事务 `TransactionTemplate` 内插入 `materials`（命中 `UNIQUE(enrollment_id, file_sha256)` 抛 `409 CONFLICT`）并**同事务调用 `AsyncJobService.enqueue(MATERIAL_PARSE, "material:" + id, ...)`**；
-     - **孤儿文件补偿**：若上述 DB 事务失败或回滚，立即在 `catch` 中执行 `StoragePort.deleteQuietly(storageUri)` 清理刚写入的文件！
-     - `confirmClassification(AuthenticatedUser, long materialId, MaterialTag confirmedTag)`：校验归属与 `AWAITING_CONFIRM` 状态 → 同短事务 CAS（`version_no`）更新为 `USER_CONFIRMED + QUEUED` 并重新入队 `async_jobs(MATERIAL_PARSE)` 续跑！
-   - **`MaterialIngestionGraph`（基于 `spring-ai-alibaba-graph-core` `StateGraph`）** + **`MaterialParseJobHandler implements AsyncJobHandler`**：
-     - 注册为 M0.3 `AsyncJobWorker` 的 `JobType.MATERIAL_PARSE` 处理器（运行在事务外、并发硬限 `<= 2`、自动继承入队 `MDC traceId`）；
-     - `StateGraph` 编排：
-       1. `extract_and_gate`：经 `StoragePort` 打开文件 → `ParserPort` 抽取文本 → `TextQualityGate` 判定；不通过路由至 `mark_failed`（短事务落 `FAILED + MATERIAL_SCANNED_PDF_UNSUPPORTED`，**0 Token 消耗**，且不触发重试）；通过且当前为 `USER_CONFIRMED` 则直通 `mark_classification_ready`；通过且为 `PENDING_CHECK` 则路由至 `classify_and_triage`；
-       2. `classify_and_triage`：截取前 `2000` 字结构化摘要 + 文件标题，调用 M0.4 **`AiPort.chatForObject`** 获取 `MaterialClassificationResult(MaterialTag inferredTag, BigDecimal confidence, String reason)`；若 `inferredTag == userInitialTag && confidence >= 0.60` 路由至 `mark_auto_passed`（`AUTO_PASSED + confirmed_tag` → `CLASSIFICATION_READY`）；否则路由至 `pause_awaiting_confirm`（短事务写 `AWAITING_CONFIRM + NOT_STARTED + ai_*`，正常结束当前 Job 等待用户确认断点）。
-     - **上游故障透传**：若 `AiPort` 抛出可重试异常（超时/429/熔断），`MaterialParseJobHandler` 不吞异常直接抛出给 M0.3 `AsyncJobWorker`，由 `async_jobs` 自动指数退避重试直至 `DEAD_LETTER`（并将最终失败回写同步至 `materials`）。
-6. **接口层 REST API（`com.zxh.interfaces`，全接口强制 `AuthContextHolder` 取 `studentId`）**：
-   - `GET /api/v1/courses/public`：查询平台公开课 $B_0$ 列表与知识点大纲树；
-   - `POST /api/v1/enrollments`：学生幂等选修公开课 $B_0$；
-   - `POST /api/v1/enrollments/{enrollmentId}/materials`（`multipart/form-data`：`file`、`title`、`userInitialTag`）：秒级上传防重入队，返回 `202 Accepted`；
-   - `GET /api/v1/materials/{materialId}`：查询材料全状态（含 `classificationStatus`、`parsingStatus`、`workflowStage`、`aiInferredTag/Confidence/Reason`、`failureCode/Reason`）；
-   - `POST /api/v1/materials/{materialId}/confirm-classification`：人工确认分类标签并触发断点续跑，返回 `202 Accepted`；
-   - 配套 `backend/http/v1a-materials.http` 联调脚本。
+     - 校验选课归属、文件扩展名与体积 `1B <= size <= 10MB`（超限返 `413 MATERIAL_TOO_LARGE`）；
+     - 生成每次请求唯一的 `objectKey = "materials/" + enrollmentId + "/" + UUID + "." + ext`（**严禁用 `sha256` 命名物理文件**），通过 `DigestInputStream` **单遍流式边写盘边计算 SHA-256**（事务外执行）；
+     - 校验 Redis `SET NX EX 10s` 与只读查重：若冲突立即 `StoragePort.deleteQuietly(objectKey)` 清理本次临时 `UUID` 文件并返回 `409 CONFLICT`（绝不触碰历史已提交文件）；
+     - 短事务 `TransactionTemplate` 内插入 `materials(PENDING_CHECK, QUEUED, version_no=1)` 并同事务调用 `AsyncJobService.enqueue(MATERIAL_PARSE, "material:" + id + ":v1", ...)`；若 DB 事务异常或撞唯一索引，在 `catch` 中立即 `deleteQuietly(objectKey)` 补偿清理本次 `UUID` 文件；
+     - `confirmClassification(AuthenticatedUser, long materialId, MaterialTag confirmedTag)`：校验归属与 `AWAITING_CONFIRM` 状态 → 同短事务 CAS（`WHERE material_id = ? AND version_no = ?`）更新为 `USER_CONFIRMED + QUEUED + confirmed_tag + version_no = expected + 1`，并以**新版本业务键 `"material:" + id + ":v" + newVersionNo`** 入队续跑！
+   - **`MaterialIngestionGraph`（`StateGraph`，`OverAllState` 仅存 `Long`/`String`/`Boolean` 标量防 Jackson 2/3 混用冲突）** + **`MaterialParseJobHandler implements AsyncJobHandler`**：
+     1. `extract_and_gate`：短事务置 `parsing_status = EXTRACTING`；若 `{objectKey}.parsed.json` 旁路草稿已存在则直接反序列化复用（确认续跑零重解析），否则调 `ParserPort` 抽取 + `TextQualityGate` 质检（不通过转 `mark_failed` 落 `FAILED`，0 Token 消耗）并将 `ParsedDocument` 写入 `{objectKey}.parsed.json`；质检通过且当前为 `USER_CONFIRMED` 直通 `mark_classification_ready`，为 `PENDING_CHECK` 则转 `classify_and_triage`；
+     2. `classify_and_triage`：短事务置 `parsing_status = CLASSIFYING`；取 `TextQualityGate.buildClassificationSample(doc, 2000)` 头中尾采样 + 标题调 `AiPort.chatForObject`；一致且 `confidence >= 0.60` 转 `mark_auto_passed`（`AUTO_PASSED + confirmed_tag + CLASSIFICATION_READY`），否则转 `pause_awaiting_confirm`（`AWAITING_CONFIRM + AWAITING_CONFIRM` 挂起）；
+     3. **`onDeadLetter` 终态兜底**：上游 `AiPort` 可重试异常直接抛给 `AsyncJobWorker` 指数退避重试；一旦重试耗尽或租约超时回收转入 `DEAD_LETTER`，`MaterialParseJobHandler.onDeadLetter` 短事务将未完结的 `materials` 同步置为 `FAILED`（记录 `lastErrorCode/Message`）。
+7. **接口层 REST API（`com.zxh.interfaces`，全接口强制从 `AuthContextHolder` 取 `studentId`）**：
+   - `GET /api/v1/courses/public`
+   - `POST /api/v1/enrollments`
+   - `POST /api/v1/enrollments/{enrollmentId}/materials`（返回 `202 Accepted`）
+   - `GET /api/v1/materials/{materialId}`
+   - `POST /api/v1/materials/{materialId}/confirm-classification`（返回 `202 Accepted`）
+   - 配套 `backend/http/v1a-materials.http`
 
 - **留待后续切片（明确边界，严禁塞入本片）**：
-  - **`V1b`（下一片）**：`PgVectorTypeHandler` + `material_items` / `material_item_node_refs` / `material_chunks` / `concept_candidates` 表 + `MaterialIngestionGraph` 后 2 节点（AI 语义拆解挂载与超纲挖掘 → 批量 1024 维入库）+ HNSW/全文 RRF 混合检索；
-  - **`V1c`**：单体内独立模块「学习总控 Agent」（`com.zxh.application.agent` + ArchUnit 禁直连 DB + Redis 短期记忆 + 首批标准 Tool 含确认分类/搜笔记/采纳超纲概念转 `C_Ext`）；
-  - **`V2`**：蓝图自适应出题 `QuestionOrchestrationGraph`（含独立解题质检最多重写 2 轮）+ `PracticeSession` + 客观/主观批改 + Append-Only 证据账本与双分支推荐；
-  - **`V3` / `V4`**：`EXPLANATION_DOC` 原子版本翻转、多机构 $B_x$ 隔离与 2C2G 压测可观测收官。
-
----
+  - **`V1b`**：`PgVectorTypeHandler` + `material_items / material_item_node_refs / material_chunks / concept_candidates` 表 + 直接复用 `.parsed.json` 接入 `StateGraph` 后 2 节点（`DECOMPOSING → EMBEDDING → COMPLETED` 并清理 `.parsed.json`）+ 混合 RAG；
+  - **`V1c` ~ `V4`**：保持原路线不变。
 
 ## 不动区与风险
 - **不动区**：
-  - 不修改 `V1~V3` 已执行 Flyway 迁移与 M0.1~M0.4 已验收核心行为；
-  - 不在 `src/main/java` 放任何 AI/存储/解析 Mock 生产类；
-  - 不引入 `spring-ai-vector-store`、Nacos、Dubbo 或图片 OCR/VLM 依赖；`LayerArchitectureTest` 零豁免新增。
-- **关键风险与缓解**：
-  1. **`spring-ai-alibaba-graph-core:2.1.0.0` 与 Spring Boot 4.2 传递依赖兼容性**：实施第 1 步先在 `pom.xml` 引入并跑 `mvn test-compile` 与 `mvn dependency:tree` 核验（确认无冲突、无 Nacos/Dubbo 传递引入）；若出现不可解兼容阻塞，及时报告评估是否用极简自研状态图接口保持完全一致的节点契约；
-  2. **PDFBox 3.0 内存峰值**：严格限定单文件 `<= 10MB`（Spring multipart 同步设 `max-file-size=10MB`、`max-request-size=12MB`）+ `IOUtils.createTempFileOnlyStreamCache()` + `AsyncJobWorker` 并发 `<= 2`；
-  3. **重复确认并发竞态**：`confirm-classification` 使用 `version_no` 乐观锁 CAS 更新，并发双击确认仅 1 次成功、另 1 次返回 `409 CONFLICT` 且不会入队重复任务；
-  4. **外部 AI 不可用时 `materials` 状态卡在 `PARSING`**：在 `MaterialParseJobHandler` 中仅对非重试终态或重试耗尽落 `FAILED`；可重试异常让 `async_jobs` 自动退避重跑，避免误标永久失败。
-
----
-
-## 供外部审评关注的 3 个核心问题（欢迎挑刺）
-1. **上传秒级入队 vs 同步分类**：本方案将「纯 Java 抽取 + 扫描件 0-Token 拦截 + AI 分类门禁」全部放进异步 `MaterialIngestionGraph`（上传接口只做 `<=10MB` 校验、防重落盘与同事务入队，返回 `202`），避免上传 HTTP 被 PDFBox/LLM 拖慢 5~10 秒；此取舍是否符合你的预期？
-2. **断点续跑状态存储设计**：`V1a` 采用「业务表 `materials` 存 `classification_status + parsing_status + workflow_stage` + `async_jobs` 重入队，重新执行 `StateGraph` 时按 `USER_CONFIRMED` 条件边跳过分类节点」的轻量无状态图恢复模式，而没有引入 `graph-core` 的独立 `CheckpointSaver` 序列化整张图状态表——这样在 2C2G 下最直观、防反序列化版本升级炸裂，你是否认可？
-3. **断点续跑是否重复解析 PDF**：在 `AWAITING_CONFIRM` 人工确认续跑时，`V1a` 暂重新经 `StoragePort` 读取文件走 `extract_and_gate`（10MB 内本地盘读取耗时毫秒~数百毫秒），还是你倾向在首轮提取后就把纯文本缓存在 `StoragePort` 旁路文件里供续跑直接复用？
-
----
+  - 不修改 `V1~V3` 已执行 Flyway SQL 迁移文件；对 `M0.3` 仅做向后兼容的 `onDeadLetter` 默认方法与 `reclaimExpiredLeases` 分批 `RETURNING` 增强，确保既有 36 个单测/集成测试 100% 原样全绿；
+  - `src/main/java` 零生产 Mock 类；严禁引入 `spring-ai-vector-store`、Nacos、Dubbo；`LayerArchitectureTest` 零豁免新增。
+- **已审定收敛的 4 项架构决策（ADR）**：
+  1. **状态机简化与 DB 硬约束**：废除冗余第 3 列 `workflow_stage`，由 `classification_status` + 阶段化 `parsing_status` 两列正交表达，并通过 PG `ck_materials_classification_gate` 硬锁未过分类严禁进入后续拆解阶段；
+  2. **死信回写闭环**：通过 `PG UPDATE ... LIMIT 50 FOR UPDATE SKIP LOCKED ... RETURNING *` + `AsyncJobHandler.onDeadLetter` 统一兜底重试耗尽与崩溃租约死信，杜绝 `materials` 卡死在 `EXTRACTING/CLASSIFYING`；
+  3. **物理文件与重入队隔离**：每次上传用独立 `UUID objectKey` 彻底免疫重传回滚误删原文件；确认续跑用 `material:{id}:v{versionNo}` 彻底免疫旧任务未完成 `markSucceeded` 时的毫秒级吞单竞态；
+  4. **旁路草稿与三段采样**：首轮质检后落 `{objectKey}.parsed.json` 供续跑与 `V1b` 直接复用；采用头 800 + 中 600 + 尾 600 采样消除封面目录误判。
 
 ## 验证方式
-1. **自动化真容器 + 故障演练回归**：`cd backend && mvn test` 全绿（既有 36 个测试 + 新增 `V1a` 单测与真 PG16/Redis7 集成测试）：
-   - 纯单测 `TextQualityGateTest`：覆盖空文本、空白扫描 PDF、高乱码率文本、正常中英文技术文档判定；
-   - 真容器集成测试 `V1aMaterialIngestionIntegrationTest`（真 PG16 + Redis7 + 真实临时磁盘 `StoragePort` + 真实 PDFBox/POI 解析真实测试 PDF/DOCX/MD 文件）：
-     - 公开课 $B_0$ 查询与幂等选课，跨用户水平越权访问他人 `enrollmentId` / `materialId` 返回 `403/404`；
-     - 并发重复上传同一文件：Redis `SET NX EX` + PG `UNIQUE(enrollment_id, file_sha256)` 硬防重仅落 1 条；超 10MB 返回 `413 MATERIAL_TOO_LARGE`；
-     - 孤儿文件补偿：模拟 DB 写入失败，验证 `StoragePort` 本地卷中刚写入的文件被彻底删除零残留；
-     - **扫描版空白 PDF 0-Token 拦截**：上传真实无文本层 PDF，`MaterialIngestionGraph` 在 Node 1 即终态标 `FAILED(MATERIAL_SCANNED_PDF_UNSUPPORTED)`，断言 `AiPort` 调用次数 `== 0`；
-     - **三态分类自动通过 vs 人机断点续跑**：标签一致直接 `AUTO_PASSED → CLASSIFICATION_READY`；标签不一致停在 `AWAITING_CONFIRM + NOT_STARTED`，调用 `confirm-classification` 后 CAS 推进 `USER_CONFIRMED` 并自动续跑至 `CLASSIFICATION_READY`；
-   - **真实 DeepSeek Live 分类冒烟测试**（配本地 `.env` 时真实执行，无 Key 时自动 Skip）：上传真实 Markdown 技术笔记，真调 DeepSeek 完成三态分类返回合法 `MaterialTag + confidence + reason`；
-   - `LayerArchitectureTest`（ArchUnit）零新增豁免全绿。
+1. `cd backend && mvn dependency:tree` 断言零 `spring-ai-vector-store`、Nacos、Dubbo；`mvn test` 全绿（既有 36 个测试 + 新增测试）：
+   - `TextQualityGateTest`：覆盖空文本、扫描空白 PDF、控制符/`U+FFFD`/PUA 高乱码文本、含大量代码与数学符号的正常讲义（不误杀）、超长文本头中尾 2000 字三段采样；
+   - `M03DeadLetterCallbackTest`（或合入集成测试）：覆盖重试耗尽进 `DEAD_LETTER` 与 60s 租约过期 `reclaimExpiredLeases` 进 `DEAD_LETTER` 两条路径均准确触发 `onDeadLetter` 将 `materials` 置为 `FAILED`；
+   - `V1aMaterialIngestionIntegrationTest`（真 PG16 + Redis7 + 真本地盘 + 真 PDFBox/POI）：
+     - 公开课 $B_0$ 查询、幂等选课与跨用户水平越权拦截（`403/404`）；
+     - 隔天/过 10s 重复上传同一文件：返回 `409 CONFLICT`，且断言首次上传的物理原文件在磁盘上完好无损（未被孤儿补偿误删）；模拟 DB 异常验证本次 `UUID` 孤儿文件被彻底清理；
+     - 扫描空白 PDF 与损坏/伪造后缀文件：分别终态落 `MATERIAL_SCANNED_PDF_UNSUPPORTED` 与 `MATERIAL_UNREADABLE_OR_CORRUPTED`，断言 `AiPort` 调用次数 `== 0` 且 `async_jobs` 不做无意义重试；
+     - 自动通过 vs 紧贴毫秒级轮询确认续跑：标签一致直达 `AUTO_PASSED + CLASSIFICATION_READY`；标签不一致停在 `AWAITING_CONFIRM`，测试轮询刚见 `AWAITING_CONFIRM` 立即调 `confirm-classification`，验证 `v2` 新任务 100% 入队不丢单，且续跑直接命中 `.parsed.json` 草稿推进至 `USER_CONFIRMED + CLASSIFICATION_READY`；
+   - **真实 DeepSeek Live 分类冒烟测试**（有 `.env` Key 时真实执行，无 Key 自动 Skip）；
+   - `LayerArchitectureTest` 零新增豁免全绿。
 2. `node .trellis/bin/cli.js spec check` 与 `node .trellis/bin/cli.js diff-tests` 绿灯。
-
----
 
 ## 关键文件与接力
 - **关键文件（计划新建/修改）**：
-  - `backend/pom.xml`（增量 `spring-ai-alibaba-graph-core` + `pdfbox 3.0.x` + `poi-ooxml 5.x`）
+  - `backend/pom.xml`（增量 `spring-ai-alibaba-graph-core` 排除 `spring-ai-rag` + `pdfbox 3.0.x` + `poi-ooxml 5.x`）
+  - `backend/src/main/java/com/zxh/application/job/{AsyncJobHandler,AsyncJobWorker}.java` 与 `backend/src/main/resources/mapper/AsyncJobMapper.xml`（小步增强 `onDeadLetter` + 分批 `RETURNING`）
   - `backend/src/main/resources/db/migration/V4__init_v1a_course_and_materials.sql`
-  - `backend/src/main/java/com/zxh/domain/{course,material,algorithm/TextQualityGate.java,port/{StoragePort,ParserPort,UploadDedupLockPort,CourseRepositoryPort,EnrollmentRepositoryPort,MaterialRepositoryPort}.java}`
+  - `backend/src/main/java/com/zxh/domain/{common/ErrorCode.java,course/*,material/*,algorithm/TextQualityGate.java,port/{StoragePort,ParserPort,UploadDedupLockPort,CourseRepositoryPort,EnrollmentRepositoryPort,MaterialRepositoryPort}.java}`
   - `backend/src/main/java/com/zxh/application/{course/CourseEnrollmentService.java,material/{MaterialUploadService,MaterialIngestionGraph,MaterialParseJobHandler}.java}`
   - `backend/src/main/java/com/zxh/infrastructure/{storage/LocalDiskStorageAdapter.java,parser/ApacheDocumentParserAdapter.java,cache/RedisUploadDedupAdapter.java,persistence/{CourseMapper,EnrollmentMapper,MaterialMapper}*.java}`
   - `backend/src/main/resources/mapper/{CourseMapper,EnrollmentMapper,MaterialMapper}.xml`
   - `backend/src/main/java/com/zxh/interfaces/{course/CourseController.java,material/MaterialController.java}`
   - `backend/http/v1a-materials.http`
   - `backend/src/test/java/com/zxh/{domain/algorithm/TextQualityGateTest.java,infrastructure/V1aMaterialIngestionIntegrationTest.java}`
-- **下一步**：待外部审评反馈并确认上述设计细节后，执行 `node .trellis/bin/cli.js task start v1a-ingestion-gate` 启动编码实现。
+- **下一步**：应用本修订稿并推送后，执行 `node .trellis/bin/cli.js task start v1a-ingestion-gate` 启动编码实现。
