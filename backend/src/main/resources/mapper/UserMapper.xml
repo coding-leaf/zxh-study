@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.UserMapper">
+
+    <resultMap id="UserRecordResultMap" type="com.zxh.infrastructure.persistence.UserRecord">
+        <id property="userId" column="user_id"/>
+        <result property="username" column="username"/>
+        <result property="email" column="email"/>
+        <result property="passwordHash" column="password_hash"/>
+        <result property="role" column="role"/>
+        <result property="institutionId" column="institution_id"/>
+        <result property="tokenVersion" column="token_version"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        user_id,
+        username,
+        email,
+        password_hash,
+        role,
+        institution_id,
+        token_version,
+        status,
+        created_at,
+        updated_at
+    </sql>
+
+    <select id="findById" parameterType="long" resultMap="UserRecordResultMap">
+        SELECT
+            <include refid="Base_Column_List"/>
+        FROM users
+        WHERE user_id = #{userId}
+    </select>
+
+    <select id="findByUsername" parameterType="string" resultMap="UserRecordResultMap">
+        SELECT
+            <include refid="Base_Column_List"/>
+        FROM users
+        WHERE username = #{username}
+    </select>
+
+    <insert id="insert"
+            parameterType="com.zxh.infrastructure.persistence.UserRecord"
+            useGeneratedKeys="true"
+            keyProperty="userId"
+            keyColumn="user_id">
+        INSERT INTO users (
+            username,
+            email,
+            password_hash,
+            role,
+            institution_id,
+            token_version,
+            status,
+            created_at,
+            updated_at
+        ) VALUES (
+            #{username},
+            #{email},
+            #{passwordHash},
+            #{role},
+            #{institutionId},
+            #{tokenVersion},
+            #{status},
+            #{createdAt},
+            #{updatedAt}
+        )
+    </insert>
+
+    <update id="incrementTokenVersion" parameterType="long">
+        UPDATE users
+        SET token_version = token_version + 1,
+            updated_at = NOW()
+        WHERE user_id = #{userId}
+    </update>
+
+    <select id="findTokenVersionById" parameterType="long" resultType="java.lang.Integer">
+        SELECT token_version
+        FROM users
+        WHERE user_id = #{userId}
+    </select>
+
+</mapper>

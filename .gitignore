@@ -1,0 +1,57 @@
+# Environment & local secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.secret
+*.pem
+*.key
+*.p12
+*.jks
+application-local.yml
+application-local.yaml
+application-local.properties
+**/application-local.*
+
+# Maven & Java build outputs
+target/
+backend/target/
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# Logs
+*.log
+logs/
+backend/logs/
+
+# Local file/object storage & runtime data
+storage/
+uploads/
+data/
+backend/storage/
+backend/uploads/
+backend/data/
+deploy/data/
+
+# IDEs & Editors
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Local-only reference & obsolete archive docs (keep on disk, do not push)
+docs/赛题/
+docs/design/archive/

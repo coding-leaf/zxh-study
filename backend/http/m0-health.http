@@ -1,0 +1,24 @@
+### ZXH-Study M0.1 Health & Diagnostics HTTP Script
+@baseUrl = http://localhost:8080
+
+### 1. Health Check (expect HTTP 200 with healthy Postgres + pgvector + pg_trgm + Redis, or 503 if infra down)
+GET {{baseUrl}}/api/v1/health
+Accept: application/json
+X-Trace-Id: m01healthcheck000000000000000001
+
+### 2. Health Check without X-Trace-Id (expect server-generated 32-hex X-Trace-Id header matching body.traceId)
+GET {{baseUrl}}/api/v1/health
+Accept: application/json
+
+### 3. OpenAPI JSON Spec (Swagger / SpringDoc fallback check)
+GET {{baseUrl}}/v3/api-docs
+Accept: application/json
+
+### 4. Swagger UI HTML Check
+GET {{baseUrl}}/swagger-ui.html
+Accept: text/html
+
+### 5. Non-existent Route Check (verify unified error handling & traceId)
+GET {{baseUrl}}/api/v1/non-existent-endpoint
+Accept: application/json
+X-Trace-Id: m01notfoundcheck0000000000000002

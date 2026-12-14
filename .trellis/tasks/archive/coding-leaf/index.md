@@ -1,0 +1,7 @@
+# Archived Tasks Index (coding-leaf)
+
+| Date | Slug | Title | Artifact |
+| :--- | :--- | :--- | :--- |
+| 2026-12-13 | zxh-redesign-prd | zxh-redesign-prd | [plan.md](2026-12-13-zxh-redesign-prd/plan.md) |
+| 2026-12-13 | m0-backend-foundation | m0-backend-foundation | [plan.md](2026-12-13-m0-backend-foundation/plan.md) |
+| 2026-12-14 | m0-2-auth-context | m0-2-auth-context | [plan.md](2026-12-13-m0-2-auth-context/plan.md) |
