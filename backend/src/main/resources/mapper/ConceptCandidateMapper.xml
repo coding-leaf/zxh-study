@@ -70,4 +70,29 @@
         ORDER BY created_at DESC, candidate_id DESC
     </select>
 
+    <select id="findByIdForUpdate" resultMap="ConceptCandidateRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM concept_candidates
+        WHERE enrollment_id = #{enrollmentId}
+          AND candidate_id = #{candidateId}
+        FOR UPDATE
+    </select>
+
+    <update id="markConfirmed">
+        UPDATE concept_candidates
+        SET status = 'CONFIRMED',
+            resolved_ext_node_id = #{resolvedExtNodeId},
+            updated_at = NOW()
+        WHERE candidate_id = #{candidateId}
+          AND status = 'PENDING'
+    </update>
+
+    <update id="markIgnored" parameterType="long">
+        UPDATE concept_candidates
+        SET status = 'IGNORED',
+            updated_at = NOW()
+        WHERE candidate_id = #{candidateId}
+          AND status = 'PENDING'
+    </update>
+
 </mapper>

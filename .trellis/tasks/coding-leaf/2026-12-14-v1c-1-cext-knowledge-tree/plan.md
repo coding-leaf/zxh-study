@@ -29,14 +29,18 @@ flowchart LR
        - `ck_personal_ext_nodes_mount_type`：`CHECK (mount_type IN ('ON_COURSE_NODE', 'INDEPENDENT_ROOT'))`
        - `ck_personal_ext_nodes_mount_anchor`：`CHECK ((mount_type = 'ON_COURSE_NODE' AND anchor_course_node_id IS NOT NULL) OR (mount_type = 'INDEPENDENT_ROOT' AND anchor_course_node_id IS NULL))`
        - `ck_personal_ext_nodes_archived_at`：`CHECK ((is_archived = FALSE AND archived_at IS NULL) OR (is_archived = TRUE AND archived_at IS NOT NULL))`
-     - 索引：`ix_personal_ext_nodes_enrollment_mount ON personal_extension_nodes (enrollment_id, mount_type, anchor_course_node_id)`。
+     - 索引：
+       - `ix_personal_ext_nodes_enrollment_mount ON personal_extension_nodes (enrollment_id, mount_type, anchor_course_node_id)`；
+       - **跨材料活跃同名去重部分唯一索引**：`CREATE UNIQUE INDEX uq_personal_ext_nodes_active_title ON personal_extension_nodes (enrollment_id, lower(btrim(title))) WHERE is_archived = FALSE`（兜底同一选课下不产生重复双胞胎活跃 `C_Ext`）。
    - 为 `V5` 已建的 `concept_candidates.resolved_ext_node_id` 补上外键引用：
      - `ALTER TABLE concept_candidates ADD CONSTRAINT fk_concept_candidates_resolved_ext_node FOREIGN KEY (resolved_ext_node_id) REFERENCES personal_extension_nodes (ext_node_id);`
 2. **领域层纯 Java 模型与端口（`com.zxh.domain`，零框架依赖）**：
    - 新增 `com.zxh.domain.course.PersonalExtensionMountType`（`ON_COURSE_NODE` / `INDEPENDENT_ROOT`）与 `PersonalExtensionNode`；
+   - **检索契约向后兼容扩展**：`HybridSearchHit` 新增 `List<Long> mountedExtensionNodeIds`（保留既有字段 `mountedCourseNodeIds`，避免按 `PERSONAL_EXT_NODE` 检索命中后挂载列表为空）；
    - 新增领域端口 `PersonalExtensionNodeRepositoryPort`：
-     - `PersonalExtensionNode insert(PersonalExtensionNode node)`
+     - `PersonalExtensionNode insertOrReuseActive(PersonalExtensionNode node)`（基于 `ON CONFLICT (enrollment_id, lower(btrim(title))) WHERE is_archived = FALSE DO NOTHING RETURNING ...` 配合 `findActiveByEnrollmentAndNormalizedTitle` 兜底，保证跨材料同名并发采纳也 100% 零双胞胎、无竞态异常）
      - `Optional<PersonalExtensionNode> findById(long extNodeId)`
+     - `Optional<PersonalExtensionNode> findActiveByEnrollmentAndNormalizedTitle(long enrollmentId, String title)`
      - `List<PersonalExtensionNode> findActiveByEnrollmentId(long enrollmentId)`（供活跃个人知识树合成）
      - `List<PersonalExtensionNode> findAllByEnrollmentId(long enrollmentId)`（含已软归档，供历史挂载标题回填，保证引用不断链）
      - `Optional<PersonalExtensionNode> archive(long enrollmentId, long extNodeId)`（软归档：`is_archived = TRUE, archived_at = COALESCE(archived_at, NOW()), updated_at = NOW()`）
@@ -46,35 +50,39 @@ flowchart LR
      - `MaterialRepositoryPort`：新增 `findByEnrollmentId(long enrollmentId)`（复用 `V4` 索引 `ix_materials_enrollment_created`，供选课材料进度查询及 `V1c-2` Agent Tool 复用）。
 3. **基础设施层 MyBatis 持久化（`com.zxh.infrastructure.persistence` & `mapper/*.xml`）**：
    - 新增 `PersonalExtensionNodeRecord`、`PersonalExtensionNodeMapper`、`PersonalExtensionNodeMapper.xml`、`MyBatisPersonalExtensionNodeRepositoryAdapter`；
-   - 同步扩充 `ConceptCandidateMapper.xml`、`MaterialItemMapper.xml`、`MaterialMapper.xml` 及对应 Adapter。
+   - 同步扩充 `ConceptCandidateMapper.xml`、`MaterialItemMapper.xml`、`MaterialMapper.xml` 及对应 Adapter；
+   - **`MyBatisMaterialChunkRepositoryAdapter.hybridSearch` 顺带补齐 `mountedExtensionNodeIds`**：复用现有的单次 TopK `findNodeRefsByItemIds` 批量查询，同步把 `PERSONAL_EXT_NODE` 填入 `HybridSearchHit.mountedExtensionNodeIds`（零额外 SQL）。
 4. **应用层服务升级与编排（`com.zxh.application`）**：
    - **`NodeScopeValidator` 补齐 `PERSONAL_EXT_NODE` 校验**：
      - 注入 `PersonalExtensionNodeRepositoryPort`，校验 `PERSONAL_EXT_NODE` 必须存在、未软归档且 `extNode.enrollmentId() == enrollment.enrollmentId()`；否则抛 `ErrorCode.BAD_REQUEST`，同时自然解锁 `V1b` `MaterialSearchService` 按 `PERSONAL_EXT_NODE` 过滤检索！
    - **新增 `PersonalKnowledgeService`（承载 `C_Ext` 采纳/忽略/归档与个人知识树合成）**：
      - `adoptConceptCandidate(AuthenticatedUser, long enrollmentId, long candidateId, AdoptConceptCommand)`：
        1. 校验选课归属当前 `studentId`（防水平越权）；
-       2. 校验 `mountType` 与 `anchorCourseNodeId` 组合：`ON_COURSE_NODE` 时用 `NodeScopeValidator` 校验锚点 `CourseNode` 属于当前课程且未归档；`INDEPENDENT_ROOT` 时要求 `anchorCourseNodeId == null`；
+       2. 校验 `mountType`（必填）与 `anchorCourseNodeId` 组合：`ON_COURSE_NODE` 时用 `NodeScopeValidator` 校验锚点 `CourseNode` 属于当前课程且未归档；`INDEPENDENT_ROOT` 时要求 `anchorCourseNodeId == null`；
        3. 单条短事务内 `SELECT ... FROM concept_candidates WHERE candidate_id = ? AND enrollment_id = ? FOR UPDATE` 加行锁：
-          - 不存在抛 `ErrorCode.NOT_FOUND`；非 `PENDING` 抛 `ErrorCode.CONFLICT`（HTTP 409，防并发双采纳创建重复 `C_Ext`）；
-          - 插入 `personal_extension_nodes`（标题/描述若请求未覆盖则沿用 `candidate.suggestedTitle` / `suggestedDescription`）；
+          - 不存在抛 `ErrorCode.NOT_FOUND`；非 `PENDING` 抛 `ErrorCode.CONFLICT`（HTTP 409，防并发双采纳）；
+          - **标题归一化与显式边界校验**：`title` 先 `trim()`，若为空白则回退 `candidate.suggestedTitle`（同样 `trim()`）；显式校验非空且 `length <= 200`（超长返回 `400 BAD_REQUEST`，严禁打穿到 PG 500）；
+          - **跨材料同名活跃 `C_Ext` 复用**：先按 `(enrollment_id, lower(btrim(title)))` 查询是否已存在未归档同名 `C_Ext`（配合 `uq_personal_ext_nodes_active_title` 部分唯一索引 + `insertOrReuseActive` 防跨候选并发竞态）——若已存在则直接复用其 `ext_node_id`，否则新建 `personal_extension_nodes`；
           - 更新 `concept_candidates` 为 `CONFIRMED` + `resolved_ext_node_id = extNodeId`；
-          - **采纳时回挂 `material_item_node_refs`**：若 `candidate.sourceItemId() != null`，在同一短事务内调用 `materialItemRepositoryPort.insertNodeRefIfAbsent(...)` 写入 `(sourceItemId, enrollmentId, NodeType.PERSONAL_EXT_NODE, extNodeId, NodeRelationSource.USER_ADJUSTED, 1.0000)`（`ON CONFLICT DO NOTHING` 幂等保护）。
+          - **采纳时回挂 `material_item_node_refs`**：若 `candidate.sourceItemId() != null`，在同一短事务内调用 `materialItemRepositoryPort.insertNodeRefIfAbsent(...)` 写入 `(sourceItemId, enrollmentId, NodeType.PERSONAL_EXT_NODE, extNodeId, NodeRelationSource.USER_ADJUSTED, 1.0000)`（`ON CONFLICT DO NOTHING` 幂等保护，确保复用同名 `C_Ext` 时也能把新材料的 `source_item_id` 一并挂上）。
      - `ignoreConceptCandidate(AuthenticatedUser, long enrollmentId, long candidateId)`：归属校验 + 短事务 `FOR UPDATE` 仅允许 `PENDING -> IGNORED`（非 `PENDING` 抛 `409 CONFLICT`）。
      - `archiveExtensionNode(AuthenticatedUser, long enrollmentId, long extNodeId)`：归属校验 + 软归档（节点不存在或不属于该选课抛 `404 NOT_FOUND`，已归档则幂等返回最新快照）。
      - `getPersonalKnowledgeTree(AuthenticatedUser, long enrollmentId)`：
        - 归属校验 → 读取 $B_0$ 活跃 `CourseNode` 树 + 该选课未归档 `C_Ext` 列表 + 单条 SQL 聚合的 `(NodeRef -> mountedItemCount)` 映射；
-       - 实时逻辑合成个人知识树（不复制课程树）：每个 `CourseNode` 节点附带挂在其下的单层 `extensionNodes`、各自 `mountedItemCount` 以及 `masteryLevel = "UNASSESSED"` 占位（留待 V2 替换为真 `MasteryState`），外加顶层 `independentExtensionNodes`（`INDEPENDENT_ROOT`）。
+       - 实时逻辑合成个人知识树（不复制课程树）：每个 `CourseNode` 节点附带挂在其下的单层 `extensionNodes`、各自 `mountedItemCount` 以及 `masteryLevel = "UNASSESSED"` 占位（留待 V2 替换为真 `MasteryState`），外加顶层 `independentExtensionNodes`（`INDEPENDENT_ROOT`）；
+       - **孤儿锚点兜底**：若某活跃 `ON_COURSE_NODE` 的 `anchor_course_node_id` 对应课程节点已被软归档（不在当前活跃课程树中），自动兜底归入 `independentExtensionNodes`，严禁 NPE 或静默丢节点。
    - **`MaterialQueryService` 升级（2 处明确补强）**：
      - **补齐 `PERSONAL_EXT_NODE` 标题回填**：`listMaterialItems` 在查完 `itemsWithRefs` 后，除了批量加载 `CourseNode`，同步按 `material.enrollmentId()` 批量查询 `personalExtensionNodeRepositoryPort.findAllByEnrollmentId(...)`（含已软归档节点，单次查询无 N+1），当 `ref.targetNodeType() == NodeType.PERSONAL_EXT_NODE` 时将 `MountedNodeDetail.title` 回填为 `extNode.title()`（`courseNodeType` 保持 `null`，完全兼容既有响应契约）；
      - 新增 `listEnrollmentMaterials(AuthenticatedUser, long enrollmentId)`：归属校验后返回该选课下全部材料状态摘要（含 `parsingStatus`、`classificationStatus`、`aiInferredTag`、`aiConfidence`、`confirmedTag`、`failureCode` 等），直接支撑 `V1c-2` Agent「查材料进度与待确认断点」Tool。
 5. **接口层 REST API（`com.zxh.interfaces`，全接口强制 `AuthContextHolder`）**：
-   - 新增 `KnowledgeTreeController`（或归入 `com.zxh.interfaces.course`）：
-     - `POST /api/v1/enrollments/{enrollmentId}/concept-candidates/{candidateId}/adopt`
+   - 新增 `KnowledgeTreeController`（归入 `com.zxh.interfaces.course`，本片暂不做独立手动新建 `C_Ext` 接口）：
+     - `POST /api/v1/enrollments/{enrollmentId}/concept-candidates/{candidateId}/adopt`（`mountType` 必填，`title` trim 后回退 `suggestedTitle` 并校验 `<= 200` 字）
      - `POST /api/v1/enrollments/{enrollmentId}/concept-candidates/{candidateId}/ignore`
      - `DELETE /api/v1/enrollments/{enrollmentId}/extension-nodes/{extNodeId}`
      - `GET /api/v1/enrollments/{enrollmentId}/knowledge-tree`
    - 扩充 `MaterialController`：
      - `GET /api/v1/enrollments/{enrollmentId}/materials`（选课材料列表与解析状态）
+     - `POST /api/v1/enrollments/{enrollmentId}/materials/search` 响应 `MaterialSearchHitResponse` 向后兼容新增 `mountedExtensionNodeIds`
    - 配套 `backend/http/v1c-1-cext-knowledge-tree.http`。
 
 - **留待后续切片**：
@@ -86,7 +94,9 @@ flowchart LR
 ## 不动区与风险
 - **不动区**：
   - 不修改 `V1~V5` 已执行 Flyway SQL；不引入任何新 Maven 依赖；
-  - `src/main/java` 零生产 Mock 类；`LayerArchitectureTest` 零豁免新增；不改动 `MaterialIngestionGraph` 四阶段流水线与 `V1a`/`V1b` 既有测试断言。
+  - `src/main/java` 零生产 Mock 类；`LayerArchitectureTest` 零豁免新增；不改动 `MaterialIngestionGraph` 四阶段流水线；本片暂不做独立手动新建 `C_Ext` 接口。
+- **既有测试显式适配声明**：
+  - `V6` 为 `concept_candidates.resolved_ext_node_id` 补齐 `fk_concept_candidates_resolved_ext_node` 外键后，`V1bDecomposeAndHybridRagIntegrationTest.java:467-474` 中直接硬插假值 `42` 验证 `CONFIRMED` 约束的用例会触发外键违例；需同步更新该测试——先插入 1 条真实 `personal_extension_nodes` 记录再以其真实 `ext_node_id` 验证 `CONFIRMED` 写入（其余 V1a/V1b 既有断言零削弱、零改动）。
 - **关键风险与缓解**：
   1. **并发重复采纳同一候选概念**：通过单短事务内 `SELECT ... FOR UPDATE` 行锁串行化 + `status == PENDING` 检查，二次并发请求明确返回 `409 CONFLICT`，零重复 `C_Ext`、零孤儿记录；
   2. **软归档 `C_Ext` 后的引用不断链**：`personal_extension_nodes` 仅软归档不物理删除；`MaterialQueryService` 回填标题时查 `findAllByEnrollmentId`（含已归档），避免历史材料拆解项出现 `title = null`；同时 `NodeScopeValidator` 与活跃知识树只放行 `is_archived = FALSE`；
@@ -96,14 +106,17 @@ flowchart LR
 
 ## 验证方式
 1. `cd backend && mvn test` 全绿（既有 72 个测试零回归 + 新增真 PG16 集成测试 `V1c1CextAndKnowledgeTreeIntegrationTest`）：
-   - **`V6` DB 硬约束实测**：验证 `ON_COURSE_NODE` 缺 `anchor_course_node_id`、`INDEPENDENT_ROOT` 误填 `anchor_course_node_id`、`is_archived=TRUE` 缺 `archived_at`、以及 `concept_candidates.resolved_ext_node_id` 指向不存在 `ext_node_id` 均被 PostgreSQL 约束拦截；
-   - **采纳转正 + 回挂 `material_item_node_refs` + 标题回填 + RAG 按 `C_Ext` 检索全链路**：
-     - 承接一份已完成 V1b 解析并产出带 `source_item_id` 超纲候选概念的材料；
+   - **`V6` DB 硬约束实测**：验证 `ON_COURSE_NODE` 缺 `anchor_course_node_id`、`INDEPENDENT_ROOT` 误填 `anchor_course_node_id`、`is_archived=TRUE` 缺 `archived_at`、部分唯一索引 `uq_personal_ext_nodes_active_title` 拦同选课活跃同名重复、以及 `concept_candidates.resolved_ext_node_id` 指向不存在 `ext_node_id` 均被 PostgreSQL 约束拦截；
+   - **采纳转正 + 跨材料同名复用 + 回挂 `material_item_node_refs` + 标题回填 + RAG 按 `C_Ext` 检索全链路**：
+     - 承接已完成 V1b 解析并产出带 `source_item_id` 超纲候选概念的 2 份材料（含跨材料同名候选概念）；
      - 调 `POST /adopt` 采纳为 `ON_COURSE_NODE`（及另一条采纳为 `INDEPENDENT_ROOT`），断言 `concept_candidates` 变为 `CONFIRMED` 且 `resolved_ext_node_id` 非空、`material_item_node_refs` 已自动回挂 `(source_item_id, PERSONAL_EXT_NODE, extNodeId, USER_ADJUSTED)`；
+     - 采纳第 2 份材料产出的同名（仅大小写/前后空白不同）候选概念，断言**直接复用同一 `ext_node_id`**（无双胞胎 `C_Ext`），且第 2 份材料的 `source_item_id` 也成功幂等回挂到该 `ext_node_id`（`mountedItemCount` 增至 2）；
      - 调 `GET /api/v1/materials/{materialId}/items`，断言 `mountedNodes` 中新增了 `targetNodeType = PERSONAL_EXT_NODE` 且 **`title` 正确回填为该 `C_Ext` 标题**；
-     - 调 `POST /api/v1/enrollments/{enrollmentId}/materials/search` 传入 `targetNodeType = PERSONAL_EXT_NODE, targetNodeId = extNodeId`，断言通过 `NodeScopeValidator` 并精准命中回挂笔记切片；
+     - 调 `POST /api/v1/enrollments/{enrollmentId}/materials/search` 传入 `targetNodeType = PERSONAL_EXT_NODE, targetNodeId = extNodeId`，断言通过 `NodeScopeValidator`、精准命中回挂笔记切片，且响应 **`mountedExtensionNodeIds` 包含 `extNodeId`**；
      - 调 `GET /api/v1/enrollments/{enrollmentId}/knowledge-tree`，断言 $B_0$ 节点下正确挂出 `ON_COURSE_NODE` 单层 `C_Ext`、顶层正确列出 `INDEPENDENT_ROOT` `C_Ext`、且 `mountedItemCount` 计数准确；
-   - **并发防重、忽略、软归档与越权防护**：
+   - **参数边界、孤儿锚点兜底、并发防重、忽略、软归档与越权防护**：
+     - `POST /adopt` 缺 `mountType` 或 `title` 超 200 字返回 `400 BAD_REQUEST`（不打穿 PG 500）；空白 `title` 正确回退 `candidate.suggestedTitle`；
+     - 模拟某活跃 `ON_COURSE_NODE` 的 `anchor_course_node_id` 对应课程节点被软归档后，调 `GET /knowledge-tree` 断言该 `C_Ext` 自动兜底归入 `independentExtensionNodes`（无 NPE、不丢失）；
      - 多线程并发 `POST /adopt` 同一 `candidateId`：恰 1 次 200 成功、其余 409 `CONFLICT`，DB 中仅生成 1 条 `personal_extension_nodes`；
      - `POST /ignore` 将 `PENDING -> IGNORED`（重复忽略/再采纳均 409）；
      - `DELETE /extension-nodes/{extNodeId}` 软归档后：从 `GET /knowledge-tree` 消失、`POST /materials/search` 按该归档 `C_Ext` 筛选被 `NodeScopeValidator` 400 拒绝、但 `GET /materials/{materialId}/items` 历史挂载仍能正确回填该 `C_Ext` 标题不断链；
@@ -117,14 +130,15 @@ flowchart LR
 ## 关键文件与接力
 - **关键文件（计划新建/修改）**：
   - `backend/src/main/resources/db/migration/V6__init_v1c_personal_extension_nodes.sql`
-  - `backend/src/main/java/com/zxh/domain/{course/{PersonalExtensionMountType,PersonalExtensionNode}.java,port/{PersonalExtensionNodeRepositoryPort,ConceptCandidateRepositoryPort,MaterialItemRepositoryPort,MaterialRepositoryPort}.java}`
-  - `backend/src/main/java/com/zxh/infrastructure/persistence/{PersonalExtensionNodeRecord,PersonalExtensionNodeMapper,MyBatisPersonalExtensionNodeRepositoryAdapter,ConceptCandidateMapper,MyBatisConceptCandidateRepositoryAdapter,MaterialItemMapper,MyBatisMaterialItemRepositoryAdapter,MaterialMapper,MyBatisMaterialRepositoryAdapter}.java`
+  - `backend/src/main/java/com/zxh/domain/{course/{PersonalExtensionMountType,PersonalExtensionNode}.java,material/HybridSearchHit.java,port/{PersonalExtensionNodeRepositoryPort,ConceptCandidateRepositoryPort,MaterialItemRepositoryPort,MaterialRepositoryPort}.java}`
+  - `backend/src/main/java/com/zxh/infrastructure/persistence/{PersonalExtensionNodeRecord,PersonalExtensionNodeMapper,MyBatisPersonalExtensionNodeRepositoryAdapter,ConceptCandidateMapper,MyBatisConceptCandidateRepositoryAdapter,MaterialItemMapper,MyBatisMaterialItemRepositoryAdapter,MaterialMapper,MyBatisMaterialRepositoryAdapter,MyBatisMaterialChunkRepositoryAdapter}.java`
   - `backend/src/main/resources/mapper/{PersonalExtensionNodeMapper,ConceptCandidateMapper,MaterialItemMapper,MaterialMapper}.xml`
   - `backend/src/main/java/com/zxh/application/{course/{NodeScopeValidator,PersonalKnowledgeService}.java,material/MaterialQueryService.java}`
   - `backend/src/main/java/com/zxh/interfaces/{course/KnowledgeTreeController.java,material/MaterialController.java}` & `backend/http/v1c-1-cext-knowledge-tree.http`
-  - `backend/src/test/java/com/zxh/infrastructure/V1c1CextAndKnowledgeTreeIntegrationTest.java`
-- **默认假设（待确认）**：
-  1. 采纳候选概念回挂 `material_item_node_refs` 时，`relation_source` 记为 `USER_ADJUSTED`（因经学生显式确认采纳）、`relevance_weight` 默认 `1.0000`；若历史遗留候选概念 `source_item_id == null`，则仅创建 `C_Ext` 并更新 `CONFIRMED`，跳过回挂不报错；
-  2. `MountedNodeDetail` 保持既有 6 字段结构向后兼容，直接将 `PERSONAL_EXT_NODE` 的 `title` 回填至现有 `title` 字段（`courseNodeType` 为 `null`），不破坏 `V1b` 已验证响应契约；
-  3. 重复采纳或忽略非 `PENDING` 候选概念统一返回 `409 CONFLICT`（不静默返回旧成功，便于调用方与 `V1c-2` Agent 清晰感知状态变化）；软归档 `DELETE /extension-nodes/{extNodeId}` 对已归档节点做幂等 200 返回。
-- **下一步**：外审并确认本 `plan.md` 后，执行 `node .trellis/bin/cli.js task start v1c-1-cext-knowledge-tree` 解锁代码实现（严禁在 `plan.md` 外审确认前动工编码）。
+  - `backend/src/test/java/com/zxh/infrastructure/{V1bDecomposeAndHybridRagIntegrationTest,V1c1CextAndKnowledgeTreeIntegrationTest}.java`
+- **已确认决策**：
+  1. 采纳时复用同选课未归档同名 `C_Ext`（`lower(btrim(title))` + 部分唯一索引兜底），并幂等回挂新 `source_item_id` 到 `material_item_node_refs`（`relation_source = USER_ADJUSTED`, `relevance_weight = 1.0000`）；
+  2. `HybridSearchHit` 与 `POST /materials/search` 响应向后兼容新增 `mountedExtensionNodeIds`；`MountedNodeDetail` 保持 6 字段结构并补齐 `PERSONAL_EXT_NODE` 标题回填；
+  3. 本片不做独立手动新建 `C_Ext` 接口；`POST /adopt` 必填 `mountType`、`title` trim/回退并显式校验 `<= 200`；`GET /knowledge-tree` 对已软归档的孤儿 `anchor_course_node_id` 兜底归入 `independentExtensionNodes`；
+  4. 同步适配 `V1bDecomposeAndHybridRagIntegrationTest.java:467-474` 以满足 `V6` `fk_concept_candidates_resolved_ext_node` 外键约束。
+- **下一步**：已确认修订并执行 `node .trellis/bin/cli.js task start v1c-1-cext-knowledge-tree` 进入代码实现与独立只读验收。

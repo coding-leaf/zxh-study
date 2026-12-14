@@ -30,6 +30,12 @@
         <result property="updatedAt" column="updated_at"/>
     </resultMap>
 
+    <resultMap id="NodeMountedCountRecordResultMap" type="com.zxh.infrastructure.persistence.NodeMountedCountRecord">
+        <result property="targetNodeType" column="target_node_type"/>
+        <result property="targetNodeId" column="target_node_id"/>
+        <result property="mountedItemCount" column="mounted_item_count"/>
+    </resultMap>
+
     <sql id="Item_Column_List">
         item_id,
         material_id,
@@ -131,6 +137,36 @@
             #{id}
         </foreach>
         ORDER BY item_id ASC, relevance_weight DESC, ref_id ASC
+    </select>
+
+    <insert id="insertNodeRefIfAbsent" parameterType="com.zxh.infrastructure.persistence.MaterialItemNodeRefRecord">
+        INSERT INTO material_item_node_refs (
+            item_id,
+            enrollment_id,
+            target_node_type,
+            target_node_id,
+            relation_source,
+            relevance_weight
+        ) VALUES (
+            #{itemId},
+            #{enrollmentId},
+            #{targetNodeType},
+            #{targetNodeId},
+            #{relationSource},
+            #{relevanceWeight}
+        )
+        ON CONFLICT (item_id, target_node_type, target_node_id)
+        DO NOTHING
+    </insert>
+
+    <select id="countMountedItemsByEnrollmentId" parameterType="long" resultMap="NodeMountedCountRecordResultMap">
+        SELECT
+            target_node_type,
+            target_node_id,
+            COUNT(DISTINCT item_id)::int AS mounted_item_count
+        FROM material_item_node_refs
+        WHERE enrollment_id = #{enrollmentId}
+        GROUP BY target_node_type, target_node_id
     </select>
 
 </mapper>

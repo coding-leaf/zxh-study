@@ -463,14 +463,25 @@ class V1bDecomposeAndHybridRagIntegrationTest {
                 .isInstanceOf(DataIntegrityViolationException.class)
                 .hasMessageContaining("ck_concept_candidates_confirmed_resolved");
 
-        // CONFIRMED with non-null resolved_ext_node_id succeeds
+        // CONFIRMED with non-null resolved_ext_node_id pointing to a real personal_extension_nodes row succeeds (satisfies V6 FK)
+        Long extNodeId = jdbcTemplate.queryForObject(
+                """
+                INSERT INTO personal_extension_nodes
+                    (enrollment_id, student_id, title, description, mount_type, anchor_course_node_id)
+                VALUES (?, ?, 'Skip List', '超纲概念', 'INDEPENDENT_ROOT', NULL)
+                RETURNING ext_node_id
+                """,
+                Long.class,
+                enrollmentId, mat.studentId()
+        );
+        assertThat(extNodeId).isNotNull();
         jdbcTemplate.update(
                 """
                 INSERT INTO concept_candidates
                     (enrollment_id, student_id, source_material_id, suggested_title, suggested_description, status, resolved_ext_node_id)
-                VALUES (?, ?, ?, 'Skip List', '超纲概念', 'CONFIRMED', 42)
+                VALUES (?, ?, ?, 'Skip List', '超纲概念', 'CONFIRMED', ?)
                 """,
-                enrollmentId, mat.studentId(), mat.materialId()
+                enrollmentId, mat.studentId(), mat.materialId(), extNodeId
         );
     }
 

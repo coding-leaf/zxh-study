@@ -154,6 +154,34 @@ public class MyBatisMaterialItemRepositoryAdapter implements MaterialItemReposit
         return Map.copyOf(immutable);
     }
 
+    @Override
+    public boolean insertNodeRefIfAbsent(MaterialItemNodeRef ref) {
+        Objects.requireNonNull(ref, "ref must not be null");
+        MaterialItemNodeRefRecord record = new MaterialItemNodeRefRecord();
+        record.setItemId(ref.itemId());
+        record.setEnrollmentId(ref.enrollmentId());
+        record.setTargetNodeType(ref.targetNodeType().name());
+        record.setTargetNodeId(ref.targetNodeId());
+        record.setRelationSource(ref.relationSource().name());
+        record.setRelevanceWeight(ref.relevanceWeight());
+        return materialItemMapper.insertNodeRefIfAbsent(record) > 0;
+    }
+
+    @Override
+    public Map<NodeRef, Integer> countMountedItemsByEnrollmentId(long enrollmentId) {
+        List<NodeMountedCountRecord> rows = materialItemMapper.countMountedItemsByEnrollmentId(enrollmentId);
+        if (rows == null || rows.isEmpty()) {
+            return Map.of();
+        }
+        Map<NodeRef, Integer> counts = new LinkedHashMap<>(rows.size());
+        for (NodeMountedCountRecord row : rows) {
+            if (row.getTargetNodeType() != null && row.getTargetNodeId() != null && row.getTargetNodeId() > 0) {
+                counts.put(new NodeRef(NodeType.valueOf(row.getTargetNodeType()), row.getTargetNodeId()), row.getMountedItemCount());
+            }
+        }
+        return Map.copyOf(counts);
+    }
+
     private static List<Long> normalizeIds(Collection<Long> itemIds) {
         if (itemIds == null || itemIds.isEmpty()) {
             return List.of();

@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.PersonalExtensionNodeMapper">
+
+    <resultMap id="PersonalExtensionNodeRecordResultMap" type="com.zxh.infrastructure.persistence.PersonalExtensionNodeRecord">
+        <id property="extNodeId" column="ext_node_id"/>
+        <result property="enrollmentId" column="enrollment_id"/>
+        <result property="studentId" column="student_id"/>
+        <result property="title" column="title"/>
+        <result property="description" column="description"/>
+        <result property="mountType" column="mount_type"/>
+        <result property="anchorCourseNodeId" column="anchor_course_node_id"/>
+        <result property="archived" column="is_archived"/>
+        <result property="archivedAt" column="archived_at"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        ext_node_id,
+        enrollment_id,
+        student_id,
+        title,
+        description,
+        mount_type,
+        anchor_course_node_id,
+        is_archived,
+        archived_at,
+        created_at,
+        updated_at
+    </sql>
+
+    <select id="insertIfAbsent"
+            parameterType="com.zxh.infrastructure.persistence.PersonalExtensionNodeRecord"
+            resultMap="PersonalExtensionNodeRecordResultMap">
+        INSERT INTO personal_extension_nodes (
+            enrollment_id,
+            student_id,
+            title,
+            description,
+            mount_type,
+            anchor_course_node_id,
+            is_archived,
+            archived_at
+        ) VALUES (
+            #{enrollmentId},
+            #{studentId},
+            #{title},
+            #{description, jdbcType=VARCHAR},
+            #{mountType},
+            #{anchorCourseNodeId, jdbcType=BIGINT},
+            FALSE,
+            NULL
+        )
+        ON CONFLICT (enrollment_id, lower(btrim(title))) WHERE is_archived = FALSE
+        DO NOTHING
+        RETURNING <include refid="Base_Column_List"/>
+    </select>
+
+    <select id="findById" parameterType="long" resultMap="PersonalExtensionNodeRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM personal_extension_nodes
+        WHERE ext_node_id = #{extNodeId}
+    </select>
+
+    <select id="findActiveByEnrollmentAndNormalizedTitle" resultMap="PersonalExtensionNodeRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM personal_extension_nodes
+        WHERE enrollment_id = #{enrollmentId}
+          AND is_archived = FALSE
+          AND lower(btrim(title)) = lower(btrim(#{title}))
+        ORDER BY ext_node_id ASC
+        LIMIT 1
+    </select>
+
+    <select id="findActiveByEnrollmentId" parameterType="long" resultMap="PersonalExtensionNodeRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM personal_extension_nodes
+        WHERE enrollment_id = #{enrollmentId}
+          AND is_archived = FALSE
+        ORDER BY created_at ASC, ext_node_id ASC
+    </select>
+
+    <select id="findAllByEnrollmentId" parameterType="long" resultMap="PersonalExtensionNodeRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM personal_extension_nodes
+        WHERE enrollment_id = #{enrollmentId}
+        ORDER BY created_at ASC, ext_node_id ASC
+    </select>
+
+    <select id="archive" resultMap="PersonalExtensionNodeRecordResultMap">
+        UPDATE personal_extension_nodes
+        SET is_archived = TRUE,
+            archived_at = COALESCE(archived_at, NOW()),
+            updated_at = NOW()
+        WHERE enrollment_id = #{enrollmentId}
+          AND ext_node_id = #{extNodeId}
+        RETURNING <include refid="Base_Column_List"/>
+    </select>
+
+</mapper>

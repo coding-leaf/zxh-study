@@ -117,11 +117,14 @@ public class MyBatisMaterialChunkRepositoryAdapter implements MaterialChunkRepos
                 itemIds.add(record.getItemId());
             }
         }
-        Map<Long, List<Long>> courseNodeIdsByItemId = loadMountedCourseNodeIds(List.copyOf(itemIds));
+        MountedNodeIdsByItem mountedNodeIds = loadMountedNodeIds(List.copyOf(itemIds));
 
         List<HybridSearchHit> hits = new ArrayList<>(records.size());
         for (HybridSearchHitRecord record : records) {
-            List<Long> mountedCourseNodeIds = courseNodeIdsByItemId.getOrDefault(record.getItemId(), List.of());
+            List<Long> mountedCourseNodeIds =
+                    mountedNodeIds.courseNodeIdsByItemId().getOrDefault(record.getItemId(), List.of());
+            List<Long> mountedExtensionNodeIds =
+                    mountedNodeIds.extensionNodeIdsByItemId().getOrDefault(record.getItemId(), List.of());
             hits.add(new HybridSearchHit(
                     record.getChunkId(),
                     record.getMaterialId(),
@@ -132,34 +135,53 @@ public class MyBatisMaterialChunkRepositoryAdapter implements MaterialChunkRepos
                     record.getVectorScore(),
                     record.getLexicalScore(),
                     record.getRrfScore(),
-                    mountedCourseNodeIds
+                    mountedCourseNodeIds,
+                    mountedExtensionNodeIds
             ));
         }
         return List.copyOf(hits);
     }
 
-    private Map<Long, List<Long>> loadMountedCourseNodeIds(List<Long> itemIds) {
+    private record MountedNodeIdsByItem(
+            Map<Long, List<Long>> courseNodeIdsByItemId,
+            Map<Long, List<Long>> extensionNodeIdsByItemId
+    ) {
+    }
+
+    private MountedNodeIdsByItem loadMountedNodeIds(List<Long> itemIds) {
         if (itemIds.isEmpty()) {
-            return Map.of();
+            return new MountedNodeIdsByItem(Map.of(), Map.of());
         }
         List<MaterialItemNodeRefRecord> refs = materialItemMapper.findNodeRefsByItemIds(itemIds);
         if (refs == null || refs.isEmpty()) {
-            return Map.of();
+            return new MountedNodeIdsByItem(Map.of(), Map.of());
         }
-        Map<Long, Set<Long>> grouped = new LinkedHashMap<>();
+        Map<Long, Set<Long>> courseGrouped = new LinkedHashMap<>();
+        Map<Long, Set<Long>> extensionGrouped = new LinkedHashMap<>();
         for (MaterialItemNodeRefRecord ref : refs) {
-            if (NodeType.COURSE_NODE.name().equals(ref.getTargetNodeType())
-                    && ref.getItemId() != null
-                    && ref.getTargetNodeId() != null) {
-                grouped.computeIfAbsent(ref.getItemId(), ignored -> new LinkedHashSet<>())
+            if (ref.getItemId() == null || ref.getTargetNodeId() == null) {
+                continue;
+            }
+            if (NodeType.COURSE_NODE.name().equals(ref.getTargetNodeType())) {
+                courseGrouped.computeIfAbsent(ref.getItemId(), ignored -> new LinkedHashSet<>())
+                        .add(ref.getTargetNodeId());
+            } else if (NodeType.PERSONAL_EXT_NODE.name().equals(ref.getTargetNodeType())) {
+                extensionGrouped.computeIfAbsent(ref.getItemId(), ignored -> new LinkedHashSet<>())
                         .add(ref.getTargetNodeId());
             }
         }
-        Map<Long, List<Long>> result = new LinkedHashMap<>(grouped.size());
-        for (Map.Entry<Long, Set<Long>> entry : grouped.entrySet()) {
+        return new MountedNodeIdsByItem(toImmutableListMap(courseGrouped), toImmutableListMap(extensionGrouped));
+    }
+
+    private static Map<Long, List<Long>> toImmutableListMap(Map<Long, Set<Long>> source) {
+        if (source.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, List<Long>> result = new LinkedHashMap<>(source.size());
+        for (Map.Entry<Long, Set<Long>> entry : source.entrySet()) {
             result.put(entry.getKey(), List.copyOf(entry.getValue()));
         }
-        return result;
+        return Map.copyOf(result);
     }
 
     private static String escapeLike(String raw) {

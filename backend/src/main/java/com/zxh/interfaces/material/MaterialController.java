@@ -112,6 +112,19 @@ public class MaterialController {
         }
     }
 
+    @GetMapping("/enrollments/{enrollmentId}/materials")
+    public ApiResponse<List<MaterialDetailResponse>> listEnrollmentMaterials(
+            @PathVariable("enrollmentId") long enrollmentId
+    ) {
+        AuthenticatedUser currentUser = AuthContextHolder.requireCurrentUser();
+        List<MaterialDetailResponse> materials = materialQueryService
+                .listEnrollmentMaterials(currentUser, enrollmentId)
+                .stream()
+                .map(MaterialController::toDetailResponse)
+                .toList();
+        return ApiResponse.ok(materials);
+    }
+
     @GetMapping("/materials/{materialId}")
     public ApiResponse<MaterialDetailResponse> getMaterial(@PathVariable("materialId") long materialId) {
         AuthenticatedUser currentUser = AuthContextHolder.requireCurrentUser();
@@ -262,7 +275,8 @@ public class MaterialController {
                 hit.vectorScore(),
                 hit.lexicalScore(),
                 hit.rrfScore(),
-                hit.mountedCourseNodeIds()
+                hit.mountedCourseNodeIds(),
+                hit.mountedExtensionNodeIds()
         );
     }
 
@@ -384,7 +398,8 @@ public class MaterialController {
             double vectorScore,
             double lexicalScore,
             double rrfScore,
-            List<Long> mountedCourseNodeIds
+            List<Long> mountedCourseNodeIds,
+            List<Long> mountedExtensionNodeIds
     ) {
     }
 }

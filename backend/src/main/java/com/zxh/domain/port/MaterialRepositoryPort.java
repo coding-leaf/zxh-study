@@ -5,6 +5,7 @@ import com.zxh.domain.material.MaterialTag;
 import com.zxh.domain.material.ParsingStatus;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Optional;
 
 public interface MaterialRepositoryPort {
@@ -12,6 +13,8 @@ public interface MaterialRepositoryPort {
     Optional<Material> findById(long materialId);
 
     Optional<Material> findByEnrollmentAndSha256(long enrollmentId, String fileSha256);
+
+    List<Material> findByEnrollmentId(long enrollmentId);
 
     Material insert(Material material);
 

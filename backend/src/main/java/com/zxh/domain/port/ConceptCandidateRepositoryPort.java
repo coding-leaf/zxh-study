@@ -3,6 +3,7 @@ package com.zxh.domain.port;
 import com.zxh.domain.material.ConceptCandidate;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface ConceptCandidateRepositoryPort {
 
@@ -30,4 +31,20 @@ public interface ConceptCandidateRepositoryPort {
      * Finds all PENDING concept candidates for an enrollment ordered by created_at DESC, candidate_id DESC.
      */
     List<ConceptCandidate> findPendingByEnrollmentId(long enrollmentId);
+
+    /**
+     * Locks and returns a concept candidate row scoped to enrollmentId (SELECT ... FOR UPDATE)
+     * inside an active short transaction to serialize concurrent adopt/ignore requests.
+     */
+    Optional<ConceptCandidate> findByIdForUpdate(long enrollmentId, long candidateId);
+
+    /**
+     * Transitions a PENDING concept candidate to CONFIRMED with resolved_ext_node_id.
+     */
+    boolean markConfirmed(long candidateId, long resolvedExtNodeId);
+
+    /**
+     * Transitions a PENDING concept candidate to IGNORED.
+     */
+    boolean markIgnored(long candidateId);
 }

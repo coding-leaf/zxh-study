@@ -1,5 +1,6 @@
 package com.zxh.domain.port;
 
+import com.zxh.domain.common.NodeRef;
 import com.zxh.domain.material.MaterialItem;
 import com.zxh.domain.material.MaterialItemNodeRef;
 
@@ -48,4 +49,16 @@ public interface MaterialItemRepositoryPort {
      * Batch fetches node refs for the given itemIds, grouped by itemId.
      */
     Map<Long, List<MaterialItemNodeRef>> findNodeRefsByItemIds(Collection<Long> itemIds);
+
+    /**
+     * Idempotently inserts a material_item_node_refs row (ON CONFLICT (item_id, target_node_type, target_node_id) DO NOTHING).
+     * Returns true if a new row was inserted, false if the mounting already existed.
+     */
+    boolean insertNodeRefIfAbsent(MaterialItemNodeRef ref);
+
+    /**
+     * Counts mounted material items per NodeRef (COURSE_NODE and PERSONAL_EXT_NODE) for an enrollment
+     * in a single GROUP BY query.
+     */
+    Map<NodeRef, Integer> countMountedItemsByEnrollmentId(long enrollmentId);
 }

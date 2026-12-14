@@ -3,6 +3,7 @@ package com.zxh.infrastructure.persistence;
 import org.apache.ibatis.annotations.Param;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 public interface MaterialMapper {
 
@@ -12,6 +13,8 @@ public interface MaterialMapper {
             @Param("enrollmentId") long enrollmentId,
             @Param("fileSha256") String fileSha256
     );
+
+    List<MaterialRecord> findByEnrollmentId(@Param("enrollmentId") long enrollmentId);
 
     MaterialRecord insert(MaterialRecord record);
 

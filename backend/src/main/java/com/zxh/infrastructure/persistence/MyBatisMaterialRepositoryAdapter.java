@@ -12,6 +12,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -34,6 +35,15 @@ public class MyBatisMaterialRepositoryAdapter implements MaterialRepositoryPort 
     public Optional<Material> findByEnrollmentAndSha256(long enrollmentId, String fileSha256) {
         MaterialRecord record = materialMapper.findByEnrollmentAndSha256(enrollmentId, fileSha256);
         return record == null ? Optional.empty() : Optional.of(toDomain(record));
+    }
+
+    @Override
+    public List<Material> findByEnrollmentId(long enrollmentId) {
+        List<MaterialRecord> records = materialMapper.findByEnrollmentId(enrollmentId);
+        if (records == null || records.isEmpty()) {
+            return List.of();
+        }
+        return records.stream().map(MyBatisMaterialRepositoryAdapter::toDomain).toList();
     }
 
     @Override

@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 @Component
 public class MyBatisConceptCandidateRepositoryAdapter implements ConceptCandidateRepositoryPort {
@@ -57,6 +58,22 @@ public class MyBatisConceptCandidateRepositoryAdapter implements ConceptCandidat
             return List.of();
         }
         return records.stream().map(MyBatisConceptCandidateRepositoryAdapter::toDomain).toList();
+    }
+
+    @Override
+    public Optional<ConceptCandidate> findByIdForUpdate(long enrollmentId, long candidateId) {
+        ConceptCandidateRecord record = conceptCandidateMapper.findByIdForUpdate(enrollmentId, candidateId);
+        return record == null ? Optional.empty() : Optional.of(toDomain(record));
+    }
+
+    @Override
+    public boolean markConfirmed(long candidateId, long resolvedExtNodeId) {
+        return conceptCandidateMapper.markConfirmed(candidateId, resolvedExtNodeId) > 0;
+    }
+
+    @Override
+    public boolean markIgnored(long candidateId) {
+        return conceptCandidateMapper.markIgnored(candidateId) > 0;
     }
 
     private static ConceptCandidate toDomain(ConceptCandidateRecord record) {

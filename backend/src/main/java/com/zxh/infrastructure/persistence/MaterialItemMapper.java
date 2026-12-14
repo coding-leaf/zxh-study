@@ -17,4 +17,8 @@ public interface MaterialItemMapper {
     List<MaterialItemRecord> findByItemIds(@Param("itemIds") List<Long> itemIds);
 
     List<MaterialItemNodeRefRecord> findNodeRefsByItemIds(@Param("itemIds") List<Long> itemIds);
+
+    int insertNodeRefIfAbsent(MaterialItemNodeRefRecord record);
+
+    List<NodeMountedCountRecord> countMountedItemsByEnrollmentId(@Param("enrollmentId") long enrollmentId);
 }

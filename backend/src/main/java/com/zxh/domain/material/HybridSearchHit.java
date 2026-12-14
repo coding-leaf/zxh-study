@@ -12,11 +12,40 @@ public record HybridSearchHit(
         double vectorScore,
         double lexicalScore,
         double rrfScore,
-        List<Long> mountedCourseNodeIds
+        List<Long> mountedCourseNodeIds,
+        List<Long> mountedExtensionNodeIds
 ) {
 
     public HybridSearchHit {
         mountedCourseNodeIds = mountedCourseNodeIds == null ? List.of() : List.copyOf(mountedCourseNodeIds);
+        mountedExtensionNodeIds = mountedExtensionNodeIds == null ? List.of() : List.copyOf(mountedExtensionNodeIds);
+    }
+
+    public HybridSearchHit(
+            long chunkId,
+            long materialId,
+            String materialTitle,
+            long itemId,
+            String sourceLocator,
+            String chunkText,
+            double vectorScore,
+            double lexicalScore,
+            double rrfScore,
+            List<Long> mountedCourseNodeIds
+    ) {
+        this(
+                chunkId,
+                materialId,
+                materialTitle,
+                itemId,
+                sourceLocator,
+                chunkText,
+                vectorScore,
+                lexicalScore,
+                rrfScore,
+                mountedCourseNodeIds,
+                List.of()
+        );
     }
 
     public HybridSearchHit withMountedCourseNodeIds(List<Long> nodeIds) {
@@ -30,7 +59,24 @@ public record HybridSearchHit(
                 vectorScore,
                 lexicalScore,
                 rrfScore,
-                nodeIds
+                nodeIds,
+                mountedExtensionNodeIds
+        );
+    }
+
+    public HybridSearchHit withMountedNodeIds(List<Long> courseNodeIds, List<Long> extensionNodeIds) {
+        return new HybridSearchHit(
+                chunkId,
+                materialId,
+                materialTitle,
+                itemId,
+                sourceLocator,
+                chunkText,
+                vectorScore,
+                lexicalScore,
+                rrfScore,
+                courseNodeIds,
+                extensionNodeIds
         );
     }
 }

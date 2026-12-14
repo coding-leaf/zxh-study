@@ -1,0 +1,67 @@
+### V1c-1 Personal Extension Nodes (C_Ext) & Personal Knowledge Tree HTTP Smoke Collection
+@baseUrl = http://localhost:8080
+@token = replace-with-jwt-access-token
+@enrollmentId = 1
+@materialId = 1
+@candidateId = 1
+@candidateId2 = 2
+@anchorCourseNodeId = 5
+@extNodeId = 1
+
+### 1. List all uploaded materials & parsing statuses for an enrollment
+GET {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/materials
+Authorization: Bearer {{token}}
+
+### 2. List PENDING out-of-syllabus concept candidates for an enrollment
+GET {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/concept-candidates
+Authorization: Bearer {{token}}
+
+### 3. Adopt a concept candidate as ON_COURSE_NODE (auto back-mounts source_item_id)
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/concept-candidates/{{candidateId}}/adopt
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "mountType": "ON_COURSE_NODE",
+  "anchorCourseNodeId": {{anchorCourseNodeId}},
+  "title": "Skip List 跳表",
+  "description": "多层概率有序链表，Redis ZSET 底层核心结构"
+}
+
+### 4. Adopt a concept candidate as INDEPENDENT_ROOT (blank title falls back to suggestedTitle)
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/concept-candidates/{{candidateId2}}/adopt
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "mountType": "INDEPENDENT_ROOT",
+  "title": "   "
+}
+
+### 5. Ignore a concept candidate (PENDING -> IGNORED)
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/concept-candidates/{{candidateId2}}/ignore
+Authorization: Bearer {{token}}
+
+### 6. Query synthesized personal knowledge tree (B0 CourseNodes + active C_Ext + mountedItemCount + UNASSESSED)
+GET {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/knowledge-tree
+Authorization: Bearer {{token}}
+
+### 7. Verify material items backfill PERSONAL_EXT_NODE titles alongside COURSE_NODE titles
+GET {{baseUrl}}/api/v1/materials/{{materialId}}/items
+Authorization: Bearer {{token}}
+
+### 8. Hybrid RRF search filtered by PERSONAL_EXT_NODE (returns mountedExtensionNodeIds)
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/materials/search
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "query": "Skip List 跳表",
+  "topK": 5,
+  "targetNodeType": "PERSONAL_EXT_NODE",
+  "targetNodeId": {{extNodeId}}
+}
+
+### 9. Soft-archive a personal extension node (idempotent; keeps historical item titles intact)
+DELETE {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/extension-nodes/{{extNodeId}}
+Authorization: Bearer {{token}}

@@ -4,9 +4,11 @@ import com.zxh.domain.common.BizException;
 import com.zxh.domain.common.ErrorCode;
 import com.zxh.domain.common.NodeRef;
 import com.zxh.domain.course.CourseNode;
+import com.zxh.domain.course.PersonalExtensionNode;
 import com.zxh.domain.course.StudentEnrollment;
 import com.zxh.domain.port.CourseRepositoryPort;
 import com.zxh.domain.port.EnrollmentRepositoryPort;
+import com.zxh.domain.port.PersonalExtensionNodeRepositoryPort;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -18,21 +20,23 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * Validates knowledge-node references against an enrollment's course scope.
- * V1b supports COURSE_NODE validation & LLM whitelist filtering; V1c will add PERSONAL_EXT_NODE validation.
+ * Validates knowledge-node references (both COURSE_NODE and PERSONAL_EXT_NODE) against an enrollment's scope.
  */
 @Component
 public class NodeScopeValidator {
 
     private final CourseRepositoryPort courseRepositoryPort;
     private final EnrollmentRepositoryPort enrollmentRepositoryPort;
+    private final PersonalExtensionNodeRepositoryPort personalExtensionNodeRepositoryPort;
 
     public NodeScopeValidator(
             CourseRepositoryPort courseRepositoryPort,
-            EnrollmentRepositoryPort enrollmentRepositoryPort
+            EnrollmentRepositoryPort enrollmentRepositoryPort,
+            PersonalExtensionNodeRepositoryPort personalExtensionNodeRepositoryPort
     ) {
         this.courseRepositoryPort = courseRepositoryPort;
         this.enrollmentRepositoryPort = enrollmentRepositoryPort;
+        this.personalExtensionNodeRepositoryPort = personalExtensionNodeRepositoryPort;
     }
 
     public void validateNodeRef(long enrollmentId, NodeRef nodeRef) {
@@ -68,12 +72,20 @@ public class NodeScopeValidator {
                     );
                 }
             }
-            case PERSONAL_EXT_NODE -> throw new BizException(
-                    ErrorCode.BAD_REQUEST,
-                    "当前版本暂不支持按个人拓展节点筛选",
-                    "PERSONAL_EXT_NODE is not enabled in V1b: nodeId=" + nodeRef.id()
-                            + ", enrollmentId=" + enrollment.enrollmentId()
-            );
+            case PERSONAL_EXT_NODE -> {
+                PersonalExtensionNode extNode = personalExtensionNodeRepositoryPort.findById(nodeRef.id())
+                        .orElse(null);
+                if (extNode == null
+                        || extNode.archived()
+                        || extNode.enrollmentId() != enrollment.enrollmentId()) {
+                    throw new BizException(
+                            ErrorCode.BAD_REQUEST,
+                            "目标个人拓展节点不存在、已归档或不属于当前选课",
+                            "Out-of-scope or inactive PERSONAL_EXT_NODE: extNodeId=" + nodeRef.id()
+                                    + ", enrollmentId=" + enrollment.enrollmentId()
+                    );
+                }
+            }
         }
     }
 

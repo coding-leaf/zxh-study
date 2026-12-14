@@ -11,4 +11,16 @@ public interface ConceptCandidateMapper {
     int insertBatch(@Param("candidates") List<ConceptCandidateRecord> candidates);
 
     List<ConceptCandidateRecord> findPendingByEnrollmentId(@Param("enrollmentId") long enrollmentId);
+
+    ConceptCandidateRecord findByIdForUpdate(
+            @Param("enrollmentId") long enrollmentId,
+            @Param("candidateId") long candidateId
+    );
+
+    int markConfirmed(
+            @Param("candidateId") long candidateId,
+            @Param("resolvedExtNodeId") long resolvedExtNodeId
+    );
+
+    int markIgnored(@Param("candidateId") long candidateId);
 }
