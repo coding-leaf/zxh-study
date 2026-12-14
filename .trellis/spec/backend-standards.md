@@ -36,7 +36,7 @@ watch: []
    - 事务边界只允许收口在 `application` 层（推荐短事务 `TransactionTemplate`）；**严禁在持有 DB 事务期间调用外部 LLM / Embedding / `StoragePort` 网络 IO**。
 2. **KISS 原则与「自有插座」抽象边界（反过度设计铁律）**：
    - **非必要不抽象（KISS）**：内部业务用例、单实现应用服务、领域计算服务与普通辅助类一律直接写具体类，**严禁为了形式主义硬造 `IXxxService` + `XxxServiceImpl` 双层空壳**，严禁堆叠无实质收益的设计模式。
-   - **核心业务只依赖自有抽象插座（Port）**：仅在**外部基础设施与第三方能力边界**（数据库仓储、缓存/限流、对象存储 `StoragePort`、AI 模型 `AiPort`、文档解析 `ParserPort`、健康探活 `InfraHealthProbePort`、令牌签发等）定义领域自有接口，核心业务只依赖自己的插座接口，绝不直接绑死底层第三方 SDK，保证随时可替换、可注故障、可零成本 Mock。
+   - **核心业务只依赖自有抽象插座（Port）**：仅在**外部基础设施与第三方能力边界**（数据库仓储、缓存/限流、对象存储 `StoragePort`、AI 模型 `AiPort`、文档解析 `ParserPort`、健康探活 `InfraHealthProbePort`、令牌签发等）定义领域自有接口，核心业务只依赖自己的插座接口，绝不直接绑死底层第三方 SDK，保证随时可替换、可演练容错。优先复用现有 BOM 官方 Starter，在端口背后只维护**一套**适配器，严禁手写并行 HTTP 客户端维护两套代码。
 3. **Java 21 现代编码铁律**：
    - 所有请求/响应 DTO、Command、Query、值对象（如 `NodeRef(NodeType type, long id)`）统一使用 Java 21 **`record`**。
    - 所有状态机字段、分类标签、节点类型、错误码统一使用强类型 **`enum`**，**严禁魔法字符串**。
@@ -84,7 +84,7 @@ watch: []
 
 1. **密钥管理与零成本默认 Mock**：
    - 所有 AI API Key、JWT Secret、数据库/Redis 凭证严格通过环境变量注入（`application.yml` 仅保留 `${ENV_VAR:...}` 占位符，绝不硬编码真实密钥）。
-   - 外层统一 **`AI Port` 接口**：当未配置真实 API Key（或显式开启 `zxh.ai.mock.enabled=true`）时，**默认自动启用零成本可确定性 Mock 实现**，并内置**故障注入开关**（可模拟超时、429 限流、非法 JSON），支持本地与 CI 零费用全链路演练和压测。
+   - 外层统一 **`AiPort` 接口**：**生产代码 `src/main/java` 不放默认 Mock/Stub 类**；真实环境与本地有真实 Key 时通过 Live 冒烟测试直接调用真实模型验证（无 Key 时自动跳过不阻塞公共仓库构建）；仅在 `src/test/java` 内使用受控故障桩精准演练超时、429 限流、5xx 熔断与非法 JSON 容错。
    - `.gitignore` 必须显式屏蔽 `.env`、`.env.local`、`application-local.yml`、`*.secret` 等本地敏感文件。
 2. **接口调试能力**：
    - 集成适配 Spring Boot 4.2 的 **`springdoc-openapi-starter-webmvc-ui:3.x`**（`3.2.1`）提供 Swagger UI 联调入口；若实测遇到个别版本兼容异常，则提供干净的 `.http` 调试脚本集合兜底，不阻塞主链路交付。

@@ -28,14 +28,32 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: true
   ai:
+    model:
+      chat: ${AI_CHAT_PROVIDER:openai}
+      embedding: ${AI_EMBEDDING_PROVIDER:openai}
+    openai:
+      api-key: ${AI_OPENAI_API_KEY:sk-placeholder-no-real-key}
+      timeout: 25s
+      max-retries: 0
+      chat:
+        base-url: ${AI_OPENAI_CHAT_BASE_URL:https://api.deepseek.com/v1}
+        api-key: ${AI_OPENAI_CHAT_API_KEY:${AI_OPENAI_API_KEY:sk-placeholder-no-real-key}}
+        options:
+          model: ${AI_OPENAI_CHAT_MODEL:deepseek-chat}
+      embedding:
+        base-url: ${AI_OPENAI_EMBEDDING_BASE_URL:https://api.siliconflow.cn/v1}
+        api-key: ${AI_OPENAI_EMBEDDING_API_KEY:${AI_OPENAI_API_KEY:sk-placeholder-no-real-key}}
+        options:
+          model: ${AI_OPENAI_EMBEDDING_MODEL:BAAI/bge-m3}
     dashscope:
+      enabled: ${AI_DASHSCOPE_ENABLED:false}
       api-key: ${DASHSCOPE_API_KEY:sk-placeholder-no-real-key}
       chat:
         options:
-          model: qwen-plus
+          model: ${AI_DASHSCOPE_CHAT_MODEL:qwen-plus}
       embedding:
         options:
-          model: text-embedding-v3
+          model: ${AI_DASHSCOPE_EMBEDDING_MODEL:text-embedding-v3}
 
 mybatis:
   mapper-locations: classpath:mapper/*.xml
@@ -50,8 +68,15 @@ springdoc:
 
 zxh:
   ai:
-    mock:
-      enabled: ${ZXH_AI_MOCK_ENABLED:true}
+    expected-embedding-dimension: ${AI_EXPECTED_EMBEDDING_DIMENSION:1024}
+    time-limiter-seconds: ${AI_TIME_LIMITER_SECONDS:28}
+    http-connect-seconds: ${AI_HTTP_CONNECT_SECONDS:5}
+    http-read-seconds: ${AI_HTTP_READ_SECONDS:25}
+    bulkhead-max-concurrent: ${AI_BULKHEAD_MAX_CONCURRENT:4}
+    cb-failure-rate: ${AI_CB_FAILURE_RATE:50}
+    cb-minimum-calls: ${AI_CB_MINIMUM_CALLS:5}
+    cb-sliding-window-size: ${AI_CB_SLIDING_WINDOW_SIZE:10}
+    cb-wait-open-seconds: ${AI_CB_WAIT_OPEN_SECONDS:30}
   auth:
     jwt-secret: ${JWT_SECRET:zxh-local-dev-jwt-secret-key-at-least-32-bytes-long}
     jwt-ttl-seconds: ${JWT_TTL_SECONDS:7200}

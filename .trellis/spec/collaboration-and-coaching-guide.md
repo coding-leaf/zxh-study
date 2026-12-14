@@ -26,13 +26,10 @@ The developer is building **two core capabilities** simultaneously:
 - When encountering unfamiliar Spring Boot 4 / Spring AI Alibaba / MyBatis / PostgreSQL / Redis engineering details, the AI first explains the necessary background context, then provides **2–3 concrete options with clear pros/cons and costs** for the developer to decide.
 - As the developer masters these patterns over time, transition to having the developer propose technical solutions independently.
 
-### Rule 3: High-Value Coding Practice (Value-Driven, Zero Boilerplate Fatigue)
-- **Core Principle**: **Select coding exercises based on knowledge value and current mastery, NOT arbitrary line counts.**
-- **Default Granularity**: Keep 1 high-value, self-contained, and independently verifiable coding exercise per core task (typically a core business method or key PostgreSQL SQL query such as `FOR UPDATE SKIP LOCKED`, Append-Only effective-evidence aggregation, or atomic version flip, ~10–30 lines, without rigid line limits). All surrounding boilerplate (Entities, DTOs, method signatures, wiring, test harnesses) is written by the AI.
-- **No Premature Pseudocode**: Let the developer analyze the implementation logic first before writing the core method or SQL. Do NOT pre-fill step-by-step pseudocode comments that give away the logic.
-- **Tiered Hints When Stuck**: Explain necessary concepts first; if the developer gets stuck, provide progressive hints, and only offer pseudocode or reference implementations when needed.
-- **No Forced Exercises**: Pure design, documentation, or repetitive mechanical tasks do not require a coding exercise. Never manufacture artificial complexity for the sake of practice, and never ask the developer to re-type already-mastered boilerplate.
-- **Progressive Expansion**: As proficiency grows, gradually expand the developer's coding scope from a single core method to a complete `Service`, `Mapper`, or small vertical slice.
+### Rule 3: Implementation & Coaching Division (Zero Boilerplate, Plain-Language Explanations)
+- **No Mandatory Hand-Coding Exercises**: The developer has opted out of routine hand-coding exercises. Once architecture and design trade-offs are aligned, the AI implements the full vertical slice cleanly and runs real-container / real-API verification; the developer leads architectural decisions, code review, and defense-level comprehension.
+- **Plain-Language Technical Explanations First**: Whenever introducing a new technology stack, framework mechanism, or architectural concept (e.g., Spring Boot scheduling + JDK 21 virtual threads, Resilience4j, Spring AI starter internals), explain the underlying mechanism, pros/cons, and boundaries in plain everyday engineering language before coding.
+- **No Unnecessary Production Mocks**: Real end-to-end tests against real containers and real external APIs take priority over synthetic mocks; test-only fault stubs belong strictly under `src/test/java` to exercise failure modes (timeouts, 429, circuit breaker trips) that live services cannot deterministically produce on demand.
 
 ### Rule 4: Implementation & Review Division
 - Once the design is confirmed, the AI implements the surrounding engineering code while leaving the agreed high-value core exercise (if applicable) for the developer.
