@@ -3,7 +3,9 @@
   "dirName": "2026-12-14-v1c-1-cext-knowledge-tree",
   "title": "v1c-1-cext-knowledge-tree",
   "owner": "coding-leaf",
-  "status": "planning",
+  "status": "archived",
   "createdAt": "2026-12-14T11:13:40.258Z",
-  "baseCommit": "6e836d24ee1fbbc17d595f3de8952eef9d50ce0d"
+  "baseCommit": "6e836d24ee1fbbc17d595f3de8952eef9d50ce0d",
+  "startedAt": "2026-12-14T11:28:54.983Z",
+  "archivedAt": "2026-12-14T11:44:07.381Z"
 }
