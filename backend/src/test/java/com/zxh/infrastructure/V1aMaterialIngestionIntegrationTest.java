@@ -159,9 +159,9 @@ class V1aMaterialIngestionIntegrationTest {
                                 0,
                                 0,
                                 false,
-                                List.of(2L)
-                        )),
-                        List.of()
+                                List.of(2L),
+                                List.of()
+                        ))
                 ));
 
         @Override
@@ -211,9 +211,9 @@ class V1aMaterialIngestionIntegrationTest {
                             0,
                             0,
                             false,
-                            List.of(2L)
-                    )),
-                    List.of()
+                            List.of(2L),
+                            List.of()
+                    ))
             ));
         }
     }

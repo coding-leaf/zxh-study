@@ -135,10 +135,9 @@ public class MaterialIngestionGraph {
               - hasIdentifiableAttempt: true ONLY when itemType is "EXERCISE_ITEM" AND the section clearly contains the student's own attempt, answer, solution steps, or error analysis. MUST be false for "CONTENT_SECTION".
               - matchedCourseNodeIds: array of numeric courseNodeId values from the provided catalog that this item teaches or exercises.
                 CRITICAL MOUNTING RULE: Prefer mounting specific KNOWLEDGE_POINT nodes whenever applicable; fall back to a CHAPTER node ONLY for whole-chapter overviews or cross-knowledge-point summaries. NEVER invent IDs that are not in the provided catalog.
-            - Also extract outOfSyllabusConcepts: important CS concepts appearing in the sections that are clearly NOT covered by any node in the provided course catalog (empty array if none).
-              - suggestedTitle: concise concept name (<= 120 chars)
-              - suggestedDescription: brief Chinese explanation of the concept in this context (<= 300 chars)
-              - sourceItemIndex: optional 0-based index into your returned "items" array where this concept appears (or null)
+              - outOfSyllabusConcepts: array of important CS concepts appearing in THIS item that are clearly NOT covered by any node in the provided course catalog (empty array [] if none).
+                - suggestedTitle: concise concept name (<= 120 chars)
+                - suggestedDescription: brief Chinese explanation of the concept in this context (<= 300 chars)
 
             Respond strictly as JSON with fields:
             {
@@ -148,14 +147,13 @@ public class MaterialIngestionGraph {
                   "startSectionIdx": 0,
                   "endSectionIdx": 0,
                   "hasIdentifiableAttempt": false,
-                  "matchedCourseNodeIds": [101]
-                }
-              ],
-              "outOfSyllabusConcepts": [
-                {
-                  "suggestedTitle": "Skip List 跳表",
-                  "suggestedDescription": "基于多层有序链表的概率平衡数据结构",
-                  "sourceItemIndex": 0
+                  "matchedCourseNodeIds": [101],
+                  "outOfSyllabusConcepts": [
+                    {
+                      "suggestedTitle": "Skip List 跳表",
+                      "suggestedDescription": "基于多层有序链表的概率平衡数据结构"
+                    }
+                  ]
                 }
               ]
             }
@@ -753,12 +751,25 @@ public class MaterialIngestionGraph {
                     MaterialItemType itemType = parseItemType(plan.itemType());
                     boolean hasAttempt = itemType == MaterialItemType.EXERCISE_ITEM
                             && Boolean.TRUE.equals(plan.hasIdentifiableAttempt());
+                    List<TextChunker.ConceptDraft> conceptDrafts = new ArrayList<>();
+                    if (plan.outOfSyllabusConcepts() != null) {
+                        for (ConceptCandidatePlan concept : plan.outOfSyllabusConcepts()) {
+                            if (concept == null) {
+                                continue;
+                            }
+                            conceptDrafts.add(new TextChunker.ConceptDraft(
+                                    concept.suggestedTitle(),
+                                    concept.suggestedDescription()
+                            ));
+                        }
+                    }
                     rawRanges.add(TextChunker.SectionRangePlan.of(
                             plan.startSectionIdx(),
                             plan.endSectionIdx(),
                             itemType,
                             hasAttempt,
-                            plan.matchedCourseNodeIds()
+                            plan.matchedCourseNodeIds(),
+                            conceptDrafts
                     ));
                 }
             }
@@ -766,10 +777,8 @@ public class MaterialIngestionGraph {
             List<TextChunker.SectionRangePlan> normalizedPlans =
                     TextChunker.normalizeSectionRanges(rawRanges, window.size());
 
-            List<Integer> windowItemSeqs = new ArrayList<>(normalizedPlans.size());
             for (TextChunker.SectionRangePlan plan : normalizedPlans) {
                 int itemSeq = nextItemSeq++;
-                windowItemSeqs.add(itemSeq);
 
                 String rawContent = TextChunker.joinSectionContents(window, plan.startIdx(), plan.endIdx());
                 String sourceLocator = TextChunker.mergeSourceLocators(window, plan.startIdx(), plan.endIdx());
@@ -808,10 +817,8 @@ public class MaterialIngestionGraph {
                     ));
                 }
                 itemDrafts.add(new MaterialItemRepositoryPort.MaterialItemWithRefs(item, nodeRefs));
-            }
 
-            if (reply != null && reply.outOfSyllabusConcepts() != null) {
-                for (ConceptCandidatePlan concept : reply.outOfSyllabusConcepts()) {
+                for (TextChunker.ConceptDraft concept : plan.outOfSyllabusConcepts()) {
                     if (concept == null || concept.suggestedTitle() == null || concept.suggestedTitle().isBlank()) {
                         continue;
                     }
@@ -826,16 +833,10 @@ public class MaterialIngestionGraph {
                     String description = concept.suggestedDescription() == null || concept.suggestedDescription().isBlank()
                             ? null
                             : truncate(concept.suggestedDescription().trim(), MAX_CANDIDATE_DESC_LENGTH);
-                    Integer linkedItemSeq = null;
-                    if (concept.sourceItemIndex() != null
-                            && concept.sourceItemIndex() >= 0
-                            && concept.sourceItemIndex() < windowItemSeqs.size()) {
-                        linkedItemSeq = windowItemSeqs.get(concept.sourceItemIndex());
-                    }
                     dedupedCandidates.put(normalizedKey, new ConceptCandidateDraft(
                             trimmedTitle,
                             description,
-                            linkedItemSeq
+                            itemSeq
                     ));
                 }
             }
@@ -1364,8 +1365,7 @@ public class MaterialIngestionGraph {
     }
 
     public record DecomposeAiReply(
-            List<DecomposeItemPlan> items,
-            List<ConceptCandidatePlan> outOfSyllabusConcepts
+            List<DecomposeItemPlan> items
     ) {
     }
 
@@ -1374,14 +1374,14 @@ public class MaterialIngestionGraph {
             int startSectionIdx,
             int endSectionIdx,
             Boolean hasIdentifiableAttempt,
-            List<Long> matchedCourseNodeIds
+            List<Long> matchedCourseNodeIds,
+            List<ConceptCandidatePlan> outOfSyllabusConcepts
     ) {
     }
 
     public record ConceptCandidatePlan(
             String suggestedTitle,
-            String suggestedDescription,
-            Integer sourceItemIndex
+            String suggestedDescription
     ) {
     }
 }

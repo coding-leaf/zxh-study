@@ -1,5 +1,6 @@
 package com.zxh.domain.algorithm;
 
+import com.zxh.domain.algorithm.TextChunker.ConceptDraft;
 import com.zxh.domain.algorithm.TextChunker.SectionRangePlan;
 import com.zxh.domain.material.MaterialFileType;
 import com.zxh.domain.material.MaterialItemType;
@@ -306,6 +307,109 @@ class TextChunkerTest {
             expectedStart = plan.endIdx() + 1;
         }
         assertThat(expectedStart).isEqualTo(8);
+    }
+
+    @Test
+    void shouldPreserveConceptBindingAcrossOutOfOrderSortingClampingAndGaps() {
+        ConceptDraft cLate = new ConceptDraft("B+树范围查询", "数据库索引中叶子节点链表扫描");
+        ConceptDraft cEarly = new ConceptDraft("跳表 SkipList", "多层有序链表的概率平衡结构");
+        ConceptDraft cClamped = new ConceptDraft("布隆过滤器", "基于多哈希函数与位图的存在性判断");
+        ConceptDraft cInvalid = new ConceptDraft("无效区间概念", "应随倒置区间被丢弃");
+        ConceptDraft cOobLeft = new ConceptDraft("左越界概念", "应随负区间被丢弃");
+        ConceptDraft cOobRight = new ConceptDraft("右越界概念", "应随超界区间被丢弃");
+
+        // N = 9 (indices 0..8):
+        // - Leading gap [0, 0]
+        // - Early item [1, 2] with cEarly
+        // - Middle gap [3, 3]
+        // - Late item [4, 5] with cLate
+        // - Middle gap [6, 6]
+        // - Partial OOB right [7, 12] -> clamped [7, 8] with cClamped
+        // Plus invalid / full OOB ranges whose concepts MUST be dropped
+        List<SectionRangePlan> raw = List.of(
+                SectionRangePlan.of(4, 5, MaterialItemType.EXERCISE_ITEM, true, List.of(6L), List.of(cLate)),
+                SectionRangePlan.of(7, 12, MaterialItemType.CONTENT_SECTION, false, List.of(7L), List.of(cClamped)),
+                SectionRangePlan.of(1, 2, MaterialItemType.CONTENT_SECTION, false, List.of(5L), List.of(cEarly)),
+                SectionRangePlan.of(5, 2, MaterialItemType.CONTENT_SECTION, false, List.of(2L), List.of(cInvalid)),
+                SectionRangePlan.of(-4, -1, MaterialItemType.CONTENT_SECTION, false, List.of(2L), List.of(cOobLeft)),
+                SectionRangePlan.of(9, 11, MaterialItemType.CONTENT_SECTION, false, List.of(2L), List.of(cOobRight))
+        );
+
+        List<SectionRangePlan> result = TextChunker.normalizeSectionRanges(raw, 9);
+
+        assertThat(result).hasSize(6);
+        // [0, 0] leading fallback gap -> no concepts
+        assertThat(result.get(0)).isEqualTo(SectionRangePlan.fallbackContent(0, 0));
+        assertThat(result.get(0).outOfSyllabusConcepts()).isEmpty();
+
+        // [1, 2] -> cEarly
+        assertThat(result.get(1).startIdx()).isEqualTo(1);
+        assertThat(result.get(1).endIdx()).isEqualTo(2);
+        assertThat(result.get(1).outOfSyllabusConcepts()).containsExactly(cEarly);
+
+        // [3, 3] middle fallback gap -> no concepts
+        assertThat(result.get(2)).isEqualTo(SectionRangePlan.fallbackContent(3, 3));
+        assertThat(result.get(2).outOfSyllabusConcepts()).isEmpty();
+
+        // [4, 5] -> cLate
+        assertThat(result.get(3).startIdx()).isEqualTo(4);
+        assertThat(result.get(3).endIdx()).isEqualTo(5);
+        assertThat(result.get(3).outOfSyllabusConcepts()).containsExactly(cLate);
+
+        // [6, 6] middle fallback gap -> no concepts
+        assertThat(result.get(4)).isEqualTo(SectionRangePlan.fallbackContent(6, 6));
+        assertThat(result.get(4).outOfSyllabusConcepts()).isEmpty();
+
+        // [7, 8] clamped -> cClamped
+        assertThat(result.get(5).startIdx()).isEqualTo(7);
+        assertThat(result.get(5).endIdx()).isEqualTo(8);
+        assertThat(result.get(5).outOfSyllabusConcepts()).containsExactly(cClamped);
+
+        // Trailing gap test: N = 10 leaves [9, 9] as trailing fallback with empty concepts
+        List<SectionRangePlan> withTrailingGap = TextChunker.normalizeSectionRanges(
+                List.of(SectionRangePlan.of(2, 4, MaterialItemType.CONTENT_SECTION, false, List.of(5L), List.of(cEarly))),
+                7
+        );
+        assertThat(withTrailingGap).hasSize(3);
+        assertThat(withTrailingGap.get(0).outOfSyllabusConcepts()).isEmpty(); // [0, 1] leading gap
+        assertThat(withTrailingGap.get(1).outOfSyllabusConcepts()).containsExactly(cEarly); // [2, 4]
+        assertThat(withTrailingGap.get(2).outOfSyllabusConcepts()).isEmpty(); // [5, 6] trailing gap
+    }
+
+    @Test
+    void shouldMergeConceptsFromOverlappingPushedEmptyRangeIntoPrecedingRange() {
+        ConceptDraft cOuter = new ConceptDraft("红黑树左旋", "自平衡二叉搜索树旋转操作");
+        ConceptDraft cNested1 = new ConceptDraft("红黑树着色修复", "插入后叔叔节点变色与旋转修复");
+        ConceptDraft cNested2 = new ConceptDraft("黑高不变式", "任意节点到叶子路径黑色节点数相等");
+        ConceptDraft cTail = new ConceptDraft("B树分裂", "节点关键字满后的中间元素上提");
+
+        // N = 7 (indices 0..6):
+        // [0, 3] covers [1, 2] and [2, 3] (both pushed empty -> merge concepts into [0, 3])
+        // [2, 5] partially overlaps [0, 3] -> pushed to [4, 5] (non-empty -> keeps cTail on [4, 5])
+        // [6, 6] trailing fallback gap
+        List<SectionRangePlan> raw = List.of(
+                SectionRangePlan.of(0, 3, MaterialItemType.CONTENT_SECTION, false, List.of(6L), List.of(cOuter)),
+                SectionRangePlan.of(1, 2, MaterialItemType.EXERCISE_ITEM, true, List.of(6L), List.of(cNested1)),
+                SectionRangePlan.of(2, 3, MaterialItemType.CONTENT_SECTION, false, List.of(6L), List.of(cNested2)),
+                SectionRangePlan.of(2, 5, MaterialItemType.CONTENT_SECTION, false, List.of(6L), List.of(cTail))
+        );
+
+        List<SectionRangePlan> result = TextChunker.normalizeSectionRanges(raw, 7);
+
+        assertThat(result).hasSize(3);
+        // [0, 3] absorbed cNested1 and cNested2 in deterministic order
+        assertThat(result.get(0).startIdx()).isEqualTo(0);
+        assertThat(result.get(0).endIdx()).isEqualTo(3);
+        assertThat(result.get(0).outOfSyllabusConcepts()).containsExactly(cOuter, cNested1, cNested2);
+
+        // [4, 5] retained its own cTail
+        assertThat(result.get(1).startIdx()).isEqualTo(4);
+        assertThat(result.get(1).endIdx()).isEqualTo(5);
+        assertThat(result.get(1).outOfSyllabusConcepts()).containsExactly(cTail);
+
+        // [6, 6] trailing gap has no concepts
+        assertThat(result.get(2)).isEqualTo(SectionRangePlan.fallbackContent(6, 6));
+        assertThat(result.get(2).outOfSyllabusConcepts()).isEmpty();
     }
 
     @Test

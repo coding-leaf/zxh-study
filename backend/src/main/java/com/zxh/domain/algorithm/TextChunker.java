@@ -7,6 +7,7 @@ import com.zxh.domain.material.ParsedSection;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 public final class TextChunker {
@@ -23,18 +24,30 @@ public final class TextChunker {
     private TextChunker() {
     }
 
+    public record ConceptDraft(
+            String suggestedTitle,
+            String suggestedDescription
+    ) {
+    }
+
     public record SectionRangePlan(
             int startIdx,
             int endIdx,
             MaterialItemType itemType,
             boolean hasIdentifiableAttempt,
             List<Long> matchedCourseNodeIds,
+            List<ConceptDraft> outOfSyllabusConcepts,
             boolean fallbackFilled
     ) {
         public SectionRangePlan {
             itemType = itemType == null ? MaterialItemType.CONTENT_SECTION : itemType;
             hasIdentifiableAttempt = (itemType == MaterialItemType.EXERCISE_ITEM) && hasIdentifiableAttempt;
-            matchedCourseNodeIds = matchedCourseNodeIds == null ? List.of() : List.copyOf(matchedCourseNodeIds);
+            matchedCourseNodeIds = matchedCourseNodeIds == null
+                    ? List.of()
+                    : matchedCourseNodeIds.stream().filter(Objects::nonNull).toList();
+            outOfSyllabusConcepts = outOfSyllabusConcepts == null
+                    ? List.of()
+                    : outOfSyllabusConcepts.stream().filter(Objects::nonNull).toList();
         }
 
         public static SectionRangePlan of(
@@ -44,11 +57,46 @@ public final class TextChunker {
                 boolean hasIdentifiableAttempt,
                 List<Long> matchedCourseNodeIds
         ) {
-            return new SectionRangePlan(startIdx, endIdx, itemType, hasIdentifiableAttempt, matchedCourseNodeIds, false);
+            return new SectionRangePlan(
+                    startIdx,
+                    endIdx,
+                    itemType,
+                    hasIdentifiableAttempt,
+                    matchedCourseNodeIds,
+                    List.of(),
+                    false
+            );
+        }
+
+        public static SectionRangePlan of(
+                int startIdx,
+                int endIdx,
+                MaterialItemType itemType,
+                boolean hasIdentifiableAttempt,
+                List<Long> matchedCourseNodeIds,
+                List<ConceptDraft> outOfSyllabusConcepts
+        ) {
+            return new SectionRangePlan(
+                    startIdx,
+                    endIdx,
+                    itemType,
+                    hasIdentifiableAttempt,
+                    matchedCourseNodeIds,
+                    outOfSyllabusConcepts,
+                    false
+            );
         }
 
         public static SectionRangePlan fallbackContent(int startIdx, int endIdx) {
-            return new SectionRangePlan(startIdx, endIdx, MaterialItemType.CONTENT_SECTION, false, List.of(), true);
+            return new SectionRangePlan(
+                    startIdx,
+                    endIdx,
+                    MaterialItemType.CONTENT_SECTION,
+                    false,
+                    List.of(),
+                    List.of(),
+                    true
+            );
         }
     }
 
@@ -274,6 +322,7 @@ public final class TextChunker {
                     raw.itemType(),
                     raw.hasIdentifiableAttempt(),
                     raw.matchedCourseNodeIds(),
+                    raw.outOfSyllabusConcepts(),
                     raw.fallbackFilled()
             ));
         }
@@ -285,12 +334,27 @@ public final class TextChunker {
         clamped.sort(Comparator.comparingInt(SectionRangePlan::startIdx)
                 .thenComparingInt(SectionRangePlan::endIdx));
 
-        // (b) Resolve overlaps by pushing later start to prevEnd + 1 (drop if empty)
+        // (b) Resolve overlaps by pushing later start to prevEnd + 1; if pushed empty, merge its concepts into prev
         List<SectionRangePlan> nonOverlapping = new ArrayList<>();
         int prevEnd = -1;
         for (SectionRangePlan candidate : clamped) {
             int effectiveStart = Math.max(candidate.startIdx(), prevEnd + 1);
             if (effectiveStart > candidate.endIdx()) {
+                if (!candidate.outOfSyllabusConcepts().isEmpty() && !nonOverlapping.isEmpty()) {
+                    int lastIdx = nonOverlapping.size() - 1;
+                    SectionRangePlan previous = nonOverlapping.get(lastIdx);
+                    List<ConceptDraft> mergedConcepts = new ArrayList<>(previous.outOfSyllabusConcepts());
+                    mergedConcepts.addAll(candidate.outOfSyllabusConcepts());
+                    nonOverlapping.set(lastIdx, new SectionRangePlan(
+                            previous.startIdx(),
+                            previous.endIdx(),
+                            previous.itemType(),
+                            previous.hasIdentifiableAttempt(),
+                            previous.matchedCourseNodeIds(),
+                            mergedConcepts,
+                            previous.fallbackFilled()
+                    ));
+                }
                 continue;
             }
             nonOverlapping.add(new SectionRangePlan(
@@ -299,6 +363,7 @@ public final class TextChunker {
                     candidate.itemType(),
                     candidate.hasIdentifiableAttempt(),
                     candidate.matchedCourseNodeIds(),
+                    candidate.outOfSyllabusConcepts(),
                     candidate.fallbackFilled()
             ));
             prevEnd = candidate.endIdx();

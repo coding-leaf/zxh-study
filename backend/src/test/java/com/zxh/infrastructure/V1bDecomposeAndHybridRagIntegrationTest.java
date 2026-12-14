@@ -218,9 +218,9 @@ class V1bDecomposeAndHybridRagIntegrationTest {
                             0,
                             0,
                             false,
-                            List.of(2L)
-                    )),
-                    List.of()
+                            List.of(2L),
+                            List.of()
+                    ))
             );
         }
 
@@ -505,20 +505,18 @@ class V1bDecomposeAndHybridRagIntegrationTest {
                                 0,
                                 0,
                                 true,
-                                List.of(2L, 999999L, -5L)
-                        )),
-                        List.of(
-                                new MaterialIngestionGraph.ConceptCandidatePlan(
-                                        "  Skip   List 跳表 ",
-                                        "多层有序链表概率平衡结构",
-                                        0
-                                ),
-                                new MaterialIngestionGraph.ConceptCandidatePlan(
-                                        "Bloom Filter 布隆过滤器",
-                                        "基于多哈希函数与位数组的空间高效成员判定结构",
-                                        0
+                                List.of(2L, 999999L, -5L),
+                                List.of(
+                                        new MaterialIngestionGraph.ConceptCandidatePlan(
+                                                "  Skip   List 跳表 ",
+                                                "多层有序链表概率平衡结构"
+                                        ),
+                                        new MaterialIngestionGraph.ConceptCandidatePlan(
+                                                "Bloom Filter 布隆过滤器",
+                                                "基于多哈希函数与位数组的空间高效成员判定结构"
+                                        )
                                 )
-                        )
+                        ))
                 );
             }
             // Window 2+: return EXERCISE_ITEM with hasIdentifiableAttempt=true + duplicate Skip List (case/spacing variant) + blank title
@@ -528,20 +526,18 @@ class V1bDecomposeAndHybridRagIntegrationTest {
                             0,
                             0,
                             true,
-                            List.of(5L, 888888L)
-                    )),
-                    List.of(
-                            new MaterialIngestionGraph.ConceptCandidatePlan(
-                                    "skip list 跳表",
-                                    "重复出现的超纲概念应当被跨窗去重",
-                                    0
-                            ),
-                            new MaterialIngestionGraph.ConceptCandidatePlan(
-                                    "   ",
-                                    "空白标题应当被丢弃",
-                                    null
+                            List.of(5L, 888888L),
+                            List.of(
+                                    new MaterialIngestionGraph.ConceptCandidatePlan(
+                                            "skip list 跳表",
+                                            "重复出现的超纲概念应当被跨窗去重"
+                                    ),
+                                    new MaterialIngestionGraph.ConceptCandidatePlan(
+                                            "   ",
+                                            "空白标题应当被丢弃"
+                                    )
                             )
-                    )
+                    ))
             );
         });
 
@@ -668,6 +664,137 @@ class V1bDecomposeAndHybridRagIntegrationTest {
         assertThat(storagePort.exists(completedPdf.storageUri() + MaterialIngestionGraph.PARSED_SIDECAR_SUFFIX)).isFalse();
         assertThat(materialItemRepositoryPort.findByMaterialId(uploadedPdf.materialId())).isNotEmpty();
         assertThat(materialChunkRepositoryPort.findByMaterialId(uploadedPdf.materialId())).isNotEmpty();
+    }
+
+    @Test
+    void shouldBindConceptCandidateSourceItemIdAccuratelyAcrossLeadingGapOutOfOrderAndOverlapMerge() throws Exception {
+        String token = registerAndLogin("attr_user", "attr@example.com");
+        long enrollmentId = enroll(token, 1L);
+
+        // 4 atomic sections (indices 0, 1, 2, 3) in a single decompose window
+        String mdContent = """
+                # 导言部分
+                MARKER_GAP_0：这是第 0 节导言内容，故意不被 LLM 覆盖以触发前端空洞兜底打包为 item_seq=1。
+
+                # 核心一：跳表与多层链表
+                MARKER_RANGE_1：这是第 1 节跳表核心原理讲解，支持 O(log n) 期望查询。
+
+                # 核心二：字典树与前缀匹配
+                MARKER_RANGE_2：这是第 2 节字典树结构，将被重叠区间 [2,2] 引用并合并到 [1,2]。
+
+                # 核心三：布隆过滤器
+                MARKER_RANGE_3：这是第 3 节布隆过滤器，在 LLM 响应中被故意乱序放在数组首位。
+                """;
+
+        aiPort.decomposeResponder.set((sys, user) -> new MaterialIngestionGraph.DecomposeAiReply(
+                List.of(
+                        // Out-of-order: section [3,3] returned FIRST by LLM
+                        new MaterialIngestionGraph.DecomposeItemPlan(
+                                MaterialItemType.CONTENT_SECTION.name(),
+                                3,
+                                3,
+                                false,
+                                List.of(7L),
+                                List.of(new MaterialIngestionGraph.ConceptCandidatePlan(
+                                        "Bloom Filter 布隆过滤器",
+                                        "应精准归属到包含 MARKER_RANGE_3 的 item"
+                                ))
+                        ),
+                        // Completely OOB range -> MUST be dropped along with its ghost concept
+                        new MaterialIngestionGraph.DecomposeItemPlan(
+                                MaterialItemType.CONTENT_SECTION.name(),
+                                99,
+                                100,
+                                false,
+                                List.of(2L),
+                                List.of(new MaterialIngestionGraph.ConceptCandidatePlan(
+                                        "Ghost Concept 幻觉概念",
+                                        "越界区间的概念必须被丢弃"
+                                ))
+                        ),
+                        // Range [1,2] (section 0 intentionally omitted -> leading fallback gap inserted at item_seq=1!)
+                        new MaterialIngestionGraph.DecomposeItemPlan(
+                                MaterialItemType.CONTENT_SECTION.name(),
+                                1,
+                                2,
+                                false,
+                                List.of(2L),
+                                List.of(new MaterialIngestionGraph.ConceptCandidatePlan(
+                                        "Skip List 跳表",
+                                        "应精准归属到包含 MARKER_RANGE_1/2 的 item"
+                                ))
+                        ),
+                        // Overlapping pushed-empty range [2,2] inside [1,2] -> its concept MUST merge onto [1,2]'s item!
+                        new MaterialIngestionGraph.DecomposeItemPlan(
+                                MaterialItemType.CONTENT_SECTION.name(),
+                                2,
+                                2,
+                                false,
+                                List.of(5L),
+                                List.of(new MaterialIngestionGraph.ConceptCandidatePlan(
+                                        "Trie 字典树",
+                                        "被覆盖推空区间的概念必须合并归属到前一个涵盖区间 [1,2] 的 item"
+                                ))
+                        )
+                )
+        ));
+
+        MockMultipartFile mdFile = new MockMultipartFile(
+                "file",
+                "concept-attribution.md",
+                MediaType.TEXT_MARKDOWN_VALUE,
+                mdContent.getBytes(StandardCharsets.UTF_8)
+        );
+        UploadedMaterial uploaded = uploadMaterial(token, enrollmentId, mdFile, MaterialTag.LECTURE_NOTES, "概念归属测试讲义");
+
+        assertThat(asyncJobWorker.pollAndProcessOnce("v1b-attr-worker")).isTrue();
+        assertThat(materialRepositoryPort.findById(uploaded.materialId()).orElseThrow().parsingStatus())
+                .isEqualTo(ParsingStatus.COMPLETED);
+
+        // Verify persisted items in PG16:
+        // item_seq=1 -> fallback gap [0,0] (MARKER_GAP_0)
+        // item_seq=2 -> [1,2] (MARKER_RANGE_1 + MARKER_RANGE_2)
+        // item_seq=3 -> [3,3] (MARKER_RANGE_3)
+        List<MaterialItem> persistedItems = materialItemRepositoryPort.findByMaterialId(uploaded.materialId());
+        assertThat(persistedItems).hasSize(3);
+
+        MaterialItem gapItem = persistedItems.get(0);
+        MaterialItem range12Item = persistedItems.get(1);
+        MaterialItem range3Item = persistedItems.get(2);
+
+        assertThat(gapItem.itemSeq()).isEqualTo(1);
+        assertThat(gapItem.rawContent()).contains("MARKER_GAP_0").doesNotContain("MARKER_RANGE_1");
+
+        assertThat(range12Item.itemSeq()).isEqualTo(2);
+        assertThat(range12Item.rawContent()).contains("MARKER_RANGE_1", "MARKER_RANGE_2");
+
+        assertThat(range3Item.itemSeq()).isEqualTo(3);
+        assertThat(range3Item.rawContent()).contains("MARKER_RANGE_3");
+
+        // Verify concept_candidates.source_item_id via REST endpoint (backed by real PG16)
+        MvcResult candidatesRes = mockMvc.perform(get("/api/v1/enrollments/{id}/concept-candidates", enrollmentId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("OK"))
+                .andReturn();
+        JsonNode candidates = objectMapper.readTree(candidatesRes.getResponse().getContentAsString()).get("data");
+        assertThat(candidates.size()).isEqualTo(3);
+
+        java.util.Map<String, Long> sourceItemIdByTitle = new java.util.HashMap<>();
+        for (JsonNode c : candidates) {
+            assertThat(c.get("sourceItemId").isNull()).isFalse();
+            long sourceItemId = c.get("sourceItemId").asLong();
+            // NEVER misattributed to the leading fallback gap item!
+            assertThat(sourceItemId).isNotEqualTo(gapItem.itemId());
+            sourceItemIdByTitle.put(c.get("suggestedTitle").asText(), sourceItemId);
+        }
+
+        assertThat(sourceItemIdByTitle)
+                .containsOnlyKeys("Skip List 跳表", "Trie 字典树", "Bloom Filter 布隆过滤器")
+                .doesNotContainKey("Ghost Concept 幻觉概念");
+        assertThat(sourceItemIdByTitle.get("Skip List 跳表")).isEqualTo(range12Item.itemId());
+        assertThat(sourceItemIdByTitle.get("Trie 字典树")).isEqualTo(range12Item.itemId());
+        assertThat(sourceItemIdByTitle.get("Bloom Filter 布隆过滤器")).isEqualTo(range3Item.itemId());
     }
 
     @Test
@@ -920,9 +1047,8 @@ class V1bDecomposeAndHybridRagIntegrationTest {
             );
             return new MaterialIngestionGraph.DecomposeAiReply(
                     List.of(new MaterialIngestionGraph.DecomposeItemPlan(
-                            MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(2L)
-                    )),
-                    List.of()
+                            MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(2L), List.of()
+                    ))
             );
         });
 
@@ -1004,13 +1130,12 @@ class V1bDecomposeAndHybridRagIntegrationTest {
         aiPort.decomposeResponder.set((sys, user) -> new MaterialIngestionGraph.DecomposeAiReply(
                 List.of(
                         new MaterialIngestionGraph.DecomposeItemPlan(
-                                MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(5L, 6L)
+                                MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(5L, 6L), List.of()
                         ),
                         new MaterialIngestionGraph.DecomposeItemPlan(
-                                MaterialItemType.CONTENT_SECTION.name(), 1, 1, false, List.of(7L)
+                                MaterialItemType.CONTENT_SECTION.name(), 1, 1, false, List.of(7L), List.of()
                         )
-                ),
-                List.of()
+                )
         ));
         UploadedMaterial mat1 = uploadMaterial(
                 tokenA,
@@ -1030,9 +1155,8 @@ class V1bDecomposeAndHybridRagIntegrationTest {
                 """;
         aiPort.decomposeResponder.set((sys, user) -> new MaterialIngestionGraph.DecomposeAiReply(
                 List.of(new MaterialIngestionGraph.DecomposeItemPlan(
-                        MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(9L)
-                )),
-                List.of()
+                        MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(9L), List.of()
+                ))
         ));
         UploadedMaterial mat2 = uploadMaterial(
                 tokenA,
@@ -1052,9 +1176,8 @@ class V1bDecomposeAndHybridRagIntegrationTest {
                 """;
         aiPort.decomposeResponder.set((sys, user) -> new MaterialIngestionGraph.DecomposeAiReply(
                 List.of(new MaterialIngestionGraph.DecomposeItemPlan(
-                        MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(5L)
-                )),
-                List.of()
+                        MaterialItemType.CONTENT_SECTION.name(), 0, 0, false, List.of(5L), List.of()
+                ))
         ));
         UploadedMaterial mat3Bob = uploadMaterial(
                 tokenB,

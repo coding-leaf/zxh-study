@@ -10,19 +10,13 @@ import com.zxh.domain.common.NodeType;
 import com.zxh.domain.course.StudentEnrollment;
 import com.zxh.domain.material.HybridSearchHit;
 import com.zxh.domain.material.Material;
-import com.zxh.domain.material.MaterialItemNodeRef;
 import com.zxh.domain.port.AiPort;
 import com.zxh.domain.port.MaterialChunkRepositoryPort;
-import com.zxh.domain.port.MaterialItemRepositoryPort;
 import com.zxh.domain.port.MaterialRepositoryPort;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 @Service
 public class MaterialSearchService {
@@ -34,7 +28,6 @@ public class MaterialSearchService {
     private final CourseEnrollmentService courseEnrollmentService;
     private final NodeScopeValidator nodeScopeValidator;
     private final MaterialRepositoryPort materialRepositoryPort;
-    private final MaterialItemRepositoryPort materialItemRepositoryPort;
     private final MaterialChunkRepositoryPort materialChunkRepositoryPort;
     private final AiPort aiPort;
 
@@ -42,14 +35,12 @@ public class MaterialSearchService {
             CourseEnrollmentService courseEnrollmentService,
             NodeScopeValidator nodeScopeValidator,
             MaterialRepositoryPort materialRepositoryPort,
-            MaterialItemRepositoryPort materialItemRepositoryPort,
             MaterialChunkRepositoryPort materialChunkRepositoryPort,
             AiPort aiPort
     ) {
         this.courseEnrollmentService = courseEnrollmentService;
         this.nodeScopeValidator = nodeScopeValidator;
         this.materialRepositoryPort = materialRepositoryPort;
-        this.materialItemRepositoryPort = materialItemRepositoryPort;
         this.materialChunkRepositoryPort = materialChunkRepositoryPort;
         this.aiPort = aiPort;
     }
@@ -142,7 +133,8 @@ public class MaterialSearchService {
         // External Embedding call strictly outside any DB transaction.
         float[] queryVector = aiPort.embed(query);
 
-        List<HybridSearchHit> rawHits = materialChunkRepositoryPort.hybridSearch(
+        // Repository adapter already batch-enriches mountedCourseNodeIds on TopK hits without multiplying rows.
+        List<HybridSearchHit> hits = materialChunkRepositoryPort.hybridSearch(
                 enrollment.enrollmentId(),
                 query,
                 escapedLikeQuery,
@@ -152,31 +144,7 @@ public class MaterialSearchService {
                 nodeFilter
         );
 
-        if (rawHits.isEmpty()) {
-            return new SearchResult(query, effectiveTopK, List.of());
-        }
-
-        // Batch-enrich mountedCourseNodeIds by itemId without multiplying SQL rows.
-        Set<Long> distinctItemIds = new LinkedHashSet<>(rawHits.size());
-        for (HybridSearchHit hit : rawHits) {
-            distinctItemIds.add(hit.itemId());
-        }
-        Map<Long, List<MaterialItemNodeRef>> refsByItemId =
-                materialItemRepositoryPort.findNodeRefsByItemIds(distinctItemIds);
-
-        List<HybridSearchHit> enrichedHits = new ArrayList<>(rawHits.size());
-        for (HybridSearchHit hit : rawHits) {
-            List<MaterialItemNodeRef> refs = refsByItemId.getOrDefault(hit.itemId(), List.of());
-            Set<Long> courseNodeIds = new LinkedHashSet<>();
-            for (MaterialItemNodeRef ref : refs) {
-                if (ref.targetNodeType() == NodeType.COURSE_NODE) {
-                    courseNodeIds.add(ref.targetNodeId());
-                }
-            }
-            enrichedHits.add(hit.withMountedCourseNodeIds(List.copyOf(courseNodeIds)));
-        }
-
-        return new SearchResult(query, effectiveTopK, List.copyOf(enrichedHits));
+        return new SearchResult(query, effectiveTopK, List.copyOf(hits));
     }
 
     public static String escapeLikePattern(String raw) {
