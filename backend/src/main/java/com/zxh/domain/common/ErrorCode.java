@@ -13,6 +13,7 @@ public enum ErrorCode {
     MATERIAL_SCANNED_PDF_UNSUPPORTED("MATERIAL_SCANNED_PDF_UNSUPPORTED", 422, "暂不支持无可选中文本的扫描版 PDF，请上传可复制文本的文档", false),
     INFRA_UNAVAILABLE("INFRA_UNAVAILABLE", 503, "系统基础服务暂不可用，请稍后重试", true),
     AI_UPSTREAM_TIMEOUT("AI_UPSTREAM_TIMEOUT", 504, "智能服务响应超时，请稍后重试", true),
+    JOB_LEASE_EXPIRED("JOB_LEASE_EXPIRED", 504, "异步任务执行超时，系统正在重试", true),
     SYS_INTERNAL_ERROR("SYS_INTERNAL_ERROR", 500, "系统内部开小差了，请稍后重试", false);
 
     private final String code;

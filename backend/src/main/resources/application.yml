@@ -56,3 +56,13 @@ zxh:
     jwt-secret: ${JWT_SECRET:zxh-local-dev-jwt-secret-key-at-least-32-bytes-long}
     jwt-ttl-seconds: ${JWT_TTL_SECONDS:7200}
     token-version-cache-ttl-seconds: ${TOKEN_VERSION_CACHE_TTL_SECONDS:1800}
+  async-jobs:
+    max-concurrency: ${ASYNC_JOB_MAX_CONCURRENCY:2}
+    poll-interval-ms: ${ASYNC_JOB_POLL_INTERVAL_MS:1000}
+    reclaim-interval-ms: ${ASYNC_JOB_RECLAIM_INTERVAL_MS:10000}
+    default-lease-seconds: ${ASYNC_JOB_DEFAULT_LEASE_SECONDS:60}
+    base-backoff-seconds: ${ASYNC_JOB_BASE_BACKOFF_SECONDS:5}
+    max-backoff-seconds: ${ASYNC_JOB_MAX_BACKOFF_SECONDS:300}
+    default-max-attempts: ${ASYNC_JOB_DEFAULT_MAX_ATTEMPTS:3}
+    scheduler:
+      enabled: ${ASYNC_JOB_SCHEDULER_ENABLED:true}

@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.AsyncJobMapper">
+
+    <resultMap id="AsyncJobRecordResultMap" type="com.zxh.infrastructure.persistence.AsyncJobRecord">
+        <id property="jobId" column="job_id"/>
+        <result property="jobType" column="job_type"/>
+        <result property="bizKey" column="biz_key"/>
+        <result property="payloadJson" column="payload_jsonb"/>
+        <result property="traceId" column="trace_id"/>
+        <result property="status" column="status"/>
+        <result property="priority" column="priority"/>
+        <result property="attemptCount" column="attempt_count"/>
+        <result property="maxAttempts" column="max_attempts"/>
+        <result property="nextRunAt" column="next_run_at"/>
+        <result property="leaseUntil" column="lease_until"/>
+        <result property="lockedBy" column="locked_by"/>
+        <result property="lastErrorCode" column="last_error_code"/>
+        <result property="lastErrorMessage" column="last_error_message"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        job_id,
+        job_type,
+        biz_key,
+        payload_jsonb,
+        trace_id,
+        status,
+        priority,
+        attempt_count,
+        max_attempts,
+        next_run_at,
+        lease_until,
+        locked_by,
+        last_error_code,
+        last_error_message,
+        created_at,
+        updated_at
+    </sql>
+
+    <select id="insertIfAbsent" resultMap="AsyncJobRecordResultMap">
+        INSERT INTO async_jobs (
+            job_type,
+            biz_key,
+            payload_jsonb,
+            trace_id,
+            status,
+            priority,
+            attempt_count,
+            max_attempts,
+            next_run_at
+        ) VALUES (
+            #{jobType},
+            #{bizKey},
+            CAST(#{payloadJson} AS jsonb),
+            #{traceId, jdbcType=VARCHAR},
+            'PENDING',
+            #{priority},
+            0,
+            #{maxAttempts},
+            #{nextRunAt}
+        )
+        ON CONFLICT (job_type, biz_key) WHERE status IN ('PENDING', 'RUNNING')
+        DO NOTHING
+        RETURNING <include refid="Base_Column_List"/>
+    </select>
+
+    <select id="findActiveByJobTypeAndBizKey" resultMap="AsyncJobRecordResultMap">
+        SELECT
+            <include refid="Base_Column_List"/>
+        FROM async_jobs
+        WHERE job_type = #{jobType}
+          AND biz_key = #{bizKey}
+          AND status IN ('PENDING', 'RUNNING')
+        ORDER BY job_id DESC
+        LIMIT 1
+    </select>
+
+    <select id="claimNextPendingJob" resultMap="AsyncJobRecordResultMap">
+        WITH candidate AS (
+            SELECT job_id
+            FROM async_jobs
+            WHERE status = 'PENDING'
+              AND next_run_at &lt;= NOW()
+            ORDER BY priority DESC, next_run_at ASC, job_id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE async_jobs j
+        SET status = 'RUNNING',
+            locked_by = #{workerId},
+            lease_until = NOW() + (#{leaseSeconds} * INTERVAL '1 second'),
+            attempt_count = j.attempt_count + 1,
+            updated_at = NOW()
+        FROM candidate
+        WHERE j.job_id = candidate.job_id
+        RETURNING j.*
+    </select>
+
+    <update id="markSucceeded">
+        UPDATE async_jobs
+        SET status = 'SUCCEEDED',
+            lease_until = NULL,
+            locked_by = NULL,
+            last_error_code = NULL,
+            last_error_message = NULL,
+            updated_at = NOW()
+        WHERE job_id = #{jobId}
+          AND status = 'RUNNING'
+          AND locked_by = #{workerId}
+          AND attempt_count = #{expectedAttemptCount}
+    </update>
+
+    <update id="markRetryPending">
+        UPDATE async_jobs
+        SET status = 'PENDING',
+            next_run_at = #{nextRunAt},
+            lease_until = NULL,
+            locked_by = NULL,
+            last_error_code = #{errorCode, jdbcType=VARCHAR},
+            last_error_message = #{errorMessage, jdbcType=VARCHAR},
+            updated_at = NOW()
+        WHERE job_id = #{jobId}
+          AND status = 'RUNNING'
+          AND locked_by = #{workerId}
+          AND attempt_count = #{expectedAttemptCount}
+    </update>
+
+    <update id="markFailed">
+        UPDATE async_jobs
+        SET status = 'FAILED',
+            lease_until = NULL,
+            locked_by = NULL,
+            last_error_code = #{errorCode, jdbcType=VARCHAR},
+            last_error_message = #{errorMessage, jdbcType=VARCHAR},
+            updated_at = NOW()
+        WHERE job_id = #{jobId}
+          AND status = 'RUNNING'
+          AND locked_by = #{workerId}
+          AND attempt_count = #{expectedAttemptCount}
+    </update>
+
+    <update id="markDeadLetter">
+        UPDATE async_jobs
+        SET status = 'DEAD_LETTER',
+            lease_until = NULL,
+            locked_by = NULL,
+            last_error_code = #{errorCode, jdbcType=VARCHAR},
+            last_error_message = #{errorMessage, jdbcType=VARCHAR},
+            updated_at = NOW()
+        WHERE job_id = #{jobId}
+          AND status = 'RUNNING'
+          AND locked_by = #{workerId}
+          AND attempt_count = #{expectedAttemptCount}
+    </update>
+
+    <update id="reclaimExpiredLeases">
+        UPDATE async_jobs
+        SET status = CASE
+                WHEN attempt_count &lt; max_attempts THEN 'PENDING'
+                ELSE 'DEAD_LETTER'
+            END,
+            next_run_at = CASE
+                WHEN attempt_count &lt; max_attempts
+                    THEN NOW() + (LEAST(#{maxBackoffSeconds}, #{baseBackoffSeconds} * POWER(2, GREATEST(attempt_count - 1, 0))) * INTERVAL '1 second')
+                ELSE next_run_at
+            END,
+            lease_until = NULL,
+            locked_by = NULL,
+            last_error_code = #{errorCode, jdbcType=VARCHAR},
+            last_error_message = #{errorMessage, jdbcType=VARCHAR},
+            updated_at = NOW()
+        WHERE status = 'RUNNING'
+          AND lease_until IS NOT NULL
+          AND lease_until &lt; NOW()
+    </update>
+
+    <select id="findById" parameterType="long" resultMap="AsyncJobRecordResultMap">
+        SELECT
+            <include refid="Base_Column_List"/>
+        FROM async_jobs
+        WHERE job_id = #{jobId}
+    </select>
+
+</mapper>
