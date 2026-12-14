@@ -3,8 +3,9 @@
   "dirName": "2026-12-14-v1b-decompose-hybrid-rag",
   "title": "v1b-decompose-hybrid-rag",
   "owner": "coding-leaf",
-  "status": "building",
+  "status": "archived",
   "createdAt": "2026-12-14T08:38:51.691Z",
   "baseCommit": "a1394e8afc77a6b7213dfc8a959c42fd0ab19249",
-  "startedAt": "2026-12-14T09:47:15.373Z"
+  "startedAt": "2026-12-14T09:47:15.373Z",
+  "archivedAt": "2026-12-14T10:17:23.139Z"
 }
