@@ -8,4 +8,7 @@ public interface AsyncJobHandler {
     JobType supportedType();
 
     void handle(AsyncJob job);
+
+    default void onDeadLetter(AsyncJob job, String errorCode, String errorMessage) {
+    }
 }

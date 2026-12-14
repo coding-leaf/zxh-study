@@ -11,6 +11,7 @@ public enum ErrorCode {
     CONFLICT("CONFLICT", 409, "资源状态冲突，请刷新后重试", false),
     MATERIAL_TOO_LARGE("MATERIAL_TOO_LARGE", 413, "上传资料超过大小限制", false),
     MATERIAL_SCANNED_PDF_UNSUPPORTED("MATERIAL_SCANNED_PDF_UNSUPPORTED", 422, "暂不支持无可选中文本的扫描版 PDF，请上传可复制文本的文档", false),
+    MATERIAL_UNREADABLE_OR_CORRUPTED("MATERIAL_UNREADABLE_OR_CORRUPTED", 422, "文档损坏、格式不受支持或已加密，请上传可正常打开的无密码文档", false),
     INFRA_UNAVAILABLE("INFRA_UNAVAILABLE", 503, "系统基础服务暂不可用，请稍后重试", true),
     AI_UPSTREAM_TIMEOUT("AI_UPSTREAM_TIMEOUT", 504, "智能服务响应超时，请稍后重试", true),
     AI_UPSTREAM_RATE_LIMITED("AI_UPSTREAM_RATE_LIMITED", 429, "智能服务当前请求过多，请稍后重试", true),

@@ -3,7 +3,9 @@
   "dirName": "2026-12-14-v1a-ingestion-gate",
   "title": "v1a-ingestion-gate",
   "owner": "coding-leaf",
-  "status": "planning",
+  "status": "archived",
   "createdAt": "2026-12-14T06:13:30.469Z",
-  "baseCommit": "6b84429ac5a56729a2b74532c0e5d52d40ae131a"
+  "baseCommit": "6b84429ac5a56729a2b74532c0e5d52d40ae131a",
+  "startedAt": "2026-12-14T07:04:45.405Z",
+  "archivedAt": "2026-12-14T08:09:58.142Z"
 }

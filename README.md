@@ -61,10 +61,12 @@ mvn spring-boot:run
 - [x] **M0.2 极简 JWT 身份上下文与即时吊销**：`users` 表、BCrypt 哈希、HS256 JWT、Redis `token_version` 缓存与防水平越权上下文
 - [x] **M0.3 PG 持久化异步队列 `async_jobs`**：部分唯一防重、`FOR UPDATE SKIP LOCKED` 原子抢占、租约超时自愈、Fencing CAS、跨异步 MDC `traceId`、虚拟线程 + `Semaphore(<=2)` 调度
 - [x] **M0.4 `AI Port` 与 Resilience4j 韧性基线**：官方 `spring-ai-starter-model-openai` 统一 `ChatClient + EmbeddingModel`、编程式 `Bulkhead → CircuitBreaker → TimeLimiter` 保护壳、1024 维硬校验与真实 DeepSeek / 硅基流动 Live 实测（M0 底座全线收官）
-- [ ] **M1 域 1（B-C 知识树）+ 域 2（材料分类门禁、纯 Java 解析与混合检索）**
-- [ ] **M2 域 3（Append-Only 证据账本、主观异步批改与掌握度并发重算）**
-- [ ] **M3 域 4（双分支干预推荐、分级题库与 `PracticeSession` 闭环）**
-- [ ] **M4 个性化讲解资源多实例原子翻转与 2C2G 压测可观测收官**
+- [x] **V1a 资料接入与 `MaterialIngestionGraph` 前置门禁**：$B_0$ 默认公开课与选课、`StoragePort` 单遍流式 SHA-256 防重与独立 `UUID` 孤儿补偿、PDFBox 3.0 / POI 纯 Java 解析与 0-Token 乱码/损坏拦截、`.parsed.json` Jackson 3 旁路草稿、`spring-ai-alibaba-graph-core` 三态分类与人机确认断点、M0.3 `onDeadLetter` 死信回写闭环（48/48 真容器 + 真 DeepSeek 实测全绿）
+- [ ] **V1b AI 语义拆解挂载 + `PgVectorTypeHandler` 1024 维混合 RAG**（下一切片）
+- [ ] **V1c 单体内独立模块「学习总控 Agent」骨架 + 首批标准 Tool**
+- [ ] **V2 蓝图自适应出题 `StateGraph` 质检环 + 批改/证据账本与双分支建议**
+- [ ] **V3 定制 Markdown 讲解资源生成与原子版本翻转**
+- [ ] **V4 多机构 $B_x$ 隔离 + 2C2G 压测可观测收官**
 
 ## 设计文档索引
 

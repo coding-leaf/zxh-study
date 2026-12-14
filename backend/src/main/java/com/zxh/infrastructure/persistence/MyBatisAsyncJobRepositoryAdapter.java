@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -143,7 +144,7 @@ public class MyBatisAsyncJobRepositoryAdapter implements AsyncJobRepositoryPort 
     }
 
     @Override
-    public int reclaimExpiredLeases(
+    public List<AsyncJob> reclaimExpiredLeases(
             Duration baseBackoff,
             Duration maxBackoff,
             String errorCode,
@@ -157,7 +158,16 @@ public class MyBatisAsyncJobRepositoryAdapter implements AsyncJobRepositoryPort 
         }
         double baseBackoffSeconds = baseBackoff.toNanos() / 1_000_000_000.0d;
         double maxBackoffSeconds = Math.max(baseBackoffSeconds, maxBackoff.toNanos() / 1_000_000_000.0d);
-        return asyncJobMapper.reclaimExpiredLeases(baseBackoffSeconds, maxBackoffSeconds, errorCode, errorMessage);
+        List<AsyncJobRecord> reclaimed = asyncJobMapper.reclaimExpiredLeases(
+                baseBackoffSeconds,
+                maxBackoffSeconds,
+                errorCode,
+                errorMessage
+        );
+        if (reclaimed == null || reclaimed.isEmpty()) {
+            return List.of();
+        }
+        return reclaimed.stream().map(MyBatisAsyncJobRepositoryAdapter::toDomain).toList();
     }
 
     @Override

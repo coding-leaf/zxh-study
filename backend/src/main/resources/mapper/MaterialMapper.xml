@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.MaterialMapper">
+
+    <resultMap id="MaterialRecordResultMap" type="com.zxh.infrastructure.persistence.MaterialRecord">
+        <id property="materialId" column="material_id"/>
+        <result property="enrollmentId" column="enrollment_id"/>
+        <result property="studentId" column="student_id"/>
+        <result property="title" column="title"/>
+        <result property="fileType" column="file_type"/>
+        <result property="fileSizeBytes" column="file_size_bytes"/>
+        <result property="fileSha256" column="file_sha256"/>
+        <result property="storageUri" column="storage_uri"/>
+        <result property="userInitialTag" column="user_initial_tag"/>
+        <result property="aiInferredTag" column="ai_inferred_tag"/>
+        <result property="aiConfidence" column="ai_confidence"/>
+        <result property="aiInferReason" column="ai_infer_reason"/>
+        <result property="confirmedTag" column="confirmed_tag"/>
+        <result property="classificationStatus" column="classification_status"/>
+        <result property="parsingStatus" column="parsing_status"/>
+        <result property="failureCode" column="failure_code"/>
+        <result property="failureReason" column="failure_reason"/>
+        <result property="versionNo" column="version_no"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        material_id,
+        enrollment_id,
+        student_id,
+        title,
+        file_type,
+        file_size_bytes,
+        file_sha256,
+        storage_uri,
+        user_initial_tag,
+        ai_inferred_tag,
+        ai_confidence,
+        ai_infer_reason,
+        confirmed_tag,
+        classification_status,
+        parsing_status,
+        failure_code,
+        failure_reason,
+        version_no,
+        created_at,
+        updated_at
+    </sql>
+
+    <select id="findById" parameterType="long" resultMap="MaterialRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM materials
+        WHERE material_id = #{materialId}
+    </select>
+
+    <select id="findByEnrollmentAndSha256" resultMap="MaterialRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM materials
+        WHERE enrollment_id = #{enrollmentId}
+          AND file_sha256 = #{fileSha256}
+        LIMIT 1
+    </select>
+
+    <select id="insert" parameterType="com.zxh.infrastructure.persistence.MaterialRecord" resultMap="MaterialRecordResultMap">
+        INSERT INTO materials (
+            enrollment_id,
+            student_id,
+            title,
+            file_type,
+            file_size_bytes,
+            file_sha256,
+            storage_uri,
+            user_initial_tag,
+            classification_status,
+            parsing_status,
+            version_no
+        ) VALUES (
+            #{enrollmentId},
+            #{studentId},
+            #{title},
+            #{fileType},
+            #{fileSizeBytes},
+            #{fileSha256},
+            #{storageUri},
+            #{userInitialTag},
+            #{classificationStatus},
+            #{parsingStatus},
+            #{versionNo}
+        )
+        RETURNING <include refid="Base_Column_List"/>
+    </select>
+
+    <update id="casUpdateParsingStatus">
+        UPDATE materials
+        SET parsing_status = #{newParsingStatus},
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND version_no = #{expectedVersionNo}
+    </update>
+
+    <update id="casMarkAutoPassed">
+        UPDATE materials
+        SET ai_inferred_tag = #{aiInferredTag},
+            ai_confidence = #{aiConfidence},
+            ai_infer_reason = #{aiInferReason, jdbcType=VARCHAR},
+            confirmed_tag = #{confirmedTag},
+            classification_status = 'AUTO_PASSED',
+            parsing_status = 'CLASSIFICATION_READY',
+            failure_code = NULL,
+            failure_reason = NULL,
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND version_no = #{expectedVersionNo}
+    </update>
+
+    <update id="casMarkAwaitingConfirm">
+        UPDATE materials
+        SET ai_inferred_tag = #{aiInferredTag, jdbcType=VARCHAR},
+            ai_confidence = #{aiConfidence, jdbcType=NUMERIC},
+            ai_infer_reason = #{aiInferReason, jdbcType=VARCHAR},
+            classification_status = 'AWAITING_CONFIRM',
+            parsing_status = 'AWAITING_CONFIRM',
+            failure_code = NULL,
+            failure_reason = NULL,
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND version_no = #{expectedVersionNo}
+    </update>
+
+    <update id="casConfirmClassification">
+        UPDATE materials
+        SET confirmed_tag = #{confirmedTag},
+            classification_status = 'USER_CONFIRMED',
+            parsing_status = 'QUEUED',
+            failure_code = NULL,
+            failure_reason = NULL,
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND version_no = #{expectedVersionNo}
+          AND classification_status = 'AWAITING_CONFIRM'
+          AND parsing_status = 'AWAITING_CONFIRM'
+    </update>
+
+    <update id="casMarkClassificationReady">
+        UPDATE materials
+        SET parsing_status = 'CLASSIFICATION_READY',
+            failure_code = NULL,
+            failure_reason = NULL,
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND version_no = #{expectedVersionNo}
+          AND classification_status IN ('AUTO_PASSED', 'USER_CONFIRMED')
+          AND confirmed_tag IS NOT NULL
+    </update>
+
+    <update id="casMarkFailed">
+        UPDATE materials
+        SET parsing_status = 'FAILED',
+            failure_code = #{failureCode, jdbcType=VARCHAR},
+            failure_reason = #{failureReason, jdbcType=VARCHAR},
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND version_no = #{expectedVersionNo}
+    </update>
+
+    <update id="markFailedIfNotTerminal">
+        UPDATE materials
+        SET parsing_status = 'FAILED',
+            failure_code = #{failureCode, jdbcType=VARCHAR},
+            failure_reason = #{failureReason, jdbcType=VARCHAR},
+            version_no = version_no + 1,
+            updated_at = NOW()
+        WHERE material_id = #{materialId}
+          AND parsing_status NOT IN ('COMPLETED', 'FAILED')
+    </update>
+
+</mapper>

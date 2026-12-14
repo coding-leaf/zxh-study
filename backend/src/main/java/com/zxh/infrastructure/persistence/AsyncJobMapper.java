@@ -3,6 +3,7 @@ package com.zxh.infrastructure.persistence;
 import org.apache.ibatis.annotations.Param;
 
 import java.time.Instant;
+import java.util.List;
 
 public interface AsyncJobMapper {
 
@@ -57,7 +58,7 @@ public interface AsyncJobMapper {
             @Param("errorMessage") String errorMessage
     );
 
-    int reclaimExpiredLeases(
+    List<AsyncJobRecord> reclaimExpiredLeases(
             @Param("baseBackoffSeconds") double baseBackoffSeconds,
             @Param("maxBackoffSeconds") double maxBackoffSeconds,
             @Param("errorCode") String errorCode,

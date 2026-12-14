@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.CourseMapper">
+
+    <resultMap id="CourseInstanceRecordResultMap" type="com.zxh.infrastructure.persistence.CourseInstanceRecord">
+        <id property="courseInstanceId" column="course_instance_id"/>
+        <result property="spaceType" column="space_type"/>
+        <result property="institutionId" column="institution_id"/>
+        <result property="templateCourseId" column="template_course_id"/>
+        <result property="title" column="title"/>
+        <result property="status" column="status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <resultMap id="CourseNodeRecordResultMap" type="com.zxh.infrastructure.persistence.CourseNodeRecord">
+        <id property="courseNodeId" column="course_node_id"/>
+        <result property="courseInstanceId" column="course_instance_id"/>
+        <result property="parentCourseNodeId" column="parent_course_node_id"/>
+        <result property="nodeType" column="node_type"/>
+        <result property="title" column="title"/>
+        <result property="description" column="description"/>
+        <result property="sortOrder" column="sort_order"/>
+        <result property="archived" column="is_archived"/>
+        <result property="archivedAt" column="archived_at"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <select id="findPublishedPublicCourses" resultMap="CourseInstanceRecordResultMap">
+        SELECT
+            course_instance_id,
+            space_type,
+            institution_id,
+            template_course_id,
+            title,
+            status,
+            created_at,
+            updated_at
+        FROM course_instances
+        WHERE space_type = 'PLATFORM_PUBLIC'
+          AND status = 'PUBLISHED'
+        ORDER BY course_instance_id ASC
+    </select>
+
+    <select id="findById" parameterType="long" resultMap="CourseInstanceRecordResultMap">
+        SELECT
+            course_instance_id,
+            space_type,
+            institution_id,
+            template_course_id,
+            title,
+            status,
+            created_at,
+            updated_at
+        FROM course_instances
+        WHERE course_instance_id = #{courseInstanceId}
+    </select>
+
+    <select id="findActiveNodesByCourseInstanceId" parameterType="long" resultMap="CourseNodeRecordResultMap">
+        SELECT
+            course_node_id,
+            course_instance_id,
+            parent_course_node_id,
+            node_type,
+            title,
+            description,
+            sort_order,
+            is_archived,
+            archived_at,
+            created_at,
+            updated_at
+        FROM course_nodes
+        WHERE course_instance_id = #{courseInstanceId}
+          AND is_archived = FALSE
+        ORDER BY parent_course_node_id NULLS FIRST, sort_order ASC, course_node_id ASC
+    </select>
+
+</mapper>

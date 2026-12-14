@@ -6,6 +6,7 @@ import com.zxh.domain.job.JobType;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 public interface AsyncJobRepositoryPort {
@@ -49,7 +50,7 @@ public interface AsyncJobRepositoryPort {
             String errorMessage
     );
 
-    int reclaimExpiredLeases(Duration baseBackoff, Duration maxBackoff, String errorCode, String errorMessage);
+    List<AsyncJob> reclaimExpiredLeases(Duration baseBackoff, Duration maxBackoff, String errorCode, String errorMessage);
 
     Optional<AsyncJob> findById(long jobId);
 }

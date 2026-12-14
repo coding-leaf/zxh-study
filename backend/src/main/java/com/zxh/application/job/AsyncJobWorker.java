@@ -3,11 +3,14 @@ package com.zxh.application.job;
 import com.zxh.domain.common.BizException;
 import com.zxh.domain.common.ErrorCode;
 import com.zxh.domain.job.AsyncJob;
+import com.zxh.domain.job.JobStatus;
 import com.zxh.domain.job.JobType;
 import com.zxh.domain.port.AsyncJobRepositoryPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.context.annotation.Fallback;
+import org.springframework.core.annotation.AnnotationUtils;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -141,7 +144,7 @@ public class AsyncJobWorker {
     public int reclaimExpiredLeases() {
         Duration baseBackoff = Duration.ofSeconds(properties.baseBackoffSeconds());
         Duration maxBackoff = Duration.ofSeconds(properties.maxBackoffSeconds());
-        Integer reclaimed = transactionTemplate.execute(status ->
+        List<AsyncJob> reclaimed = transactionTemplate.execute(status ->
                 asyncJobRepositoryPort.reclaimExpiredLeases(
                         baseBackoff,
                         maxBackoff,
@@ -149,11 +152,22 @@ public class AsyncJobWorker {
                         ErrorCode.JOB_LEASE_EXPIRED.userMessage()
                 )
         );
-        int count = reclaimed != null ? reclaimed : 0;
-        if (count > 0) {
-            log.warn("Reclaimed {} expired async job lease(s)", count);
+        if (reclaimed == null || reclaimed.isEmpty()) {
+            return 0;
         }
-        return count;
+        log.warn("Reclaimed {} expired async job lease(s)", reclaimed.size());
+        for (AsyncJob reclaimedJob : reclaimed) {
+            if (reclaimedJob.status() == JobStatus.DEAD_LETTER) {
+                String errorCode = reclaimedJob.lastErrorCode() != null
+                        ? reclaimedJob.lastErrorCode()
+                        : ErrorCode.JOB_LEASE_EXPIRED.code();
+                String errorMessage = reclaimedJob.lastErrorMessage() != null
+                        ? reclaimedJob.lastErrorMessage()
+                        : ErrorCode.JOB_LEASE_EXPIRED.userMessage();
+                invokeOnDeadLetterSafely(reclaimedJob, errorCode, errorMessage);
+            }
+        }
+        return reclaimed.size();
     }
 
     private void handleRetryableFailure(
@@ -199,6 +213,52 @@ public class AsyncJobWorker {
         ));
         if (!updated) {
             logFencingRejected(job, workerId, "DEAD_LETTER");
+            return;
+        }
+        AsyncJob deadLetterSnapshot = new AsyncJob(
+                job.jobId(),
+                job.jobType(),
+                job.bizKey(),
+                job.payloadJson(),
+                job.traceId(),
+                JobStatus.DEAD_LETTER,
+                job.priority(),
+                job.attemptCount(),
+                job.maxAttempts(),
+                job.nextRunAt(),
+                null,
+                null,
+                errorCode,
+                errorMessage,
+                job.createdAt(),
+                Instant.now()
+        );
+        invokeOnDeadLetterSafely(deadLetterSnapshot, errorCode, errorMessage);
+    }
+
+    private void invokeOnDeadLetterSafely(AsyncJob job, String errorCode, String errorMessage) {
+        AsyncJobHandler handler = handlersByType.get(job.jobType());
+        if (handler == null) {
+            log.warn("Skipping onDeadLetter callback (no handler registered): jobId={}, jobType={}",
+                    job.jobId(), job.jobType());
+            return;
+        }
+        String previousTraceId = MDC.get(TRACE_ID_MDC_KEY);
+        String callbackTraceId = (job.traceId() != null && !job.traceId().isBlank())
+                ? job.traceId().trim()
+                : UUID.randomUUID().toString().replace("-", "");
+        MDC.put(TRACE_ID_MDC_KEY, callbackTraceId);
+        try {
+            handler.onDeadLetter(job, errorCode, errorMessage);
+        } catch (Throwable ex) {
+            log.error("onDeadLetter callback failed (isolated): jobId={}, jobType={}, errorCode={}",
+                    job.jobId(), job.jobType(), errorCode, ex);
+        } finally {
+            if (previousTraceId == null) {
+                MDC.remove(TRACE_ID_MDC_KEY);
+            } else {
+                MDC.put(TRACE_ID_MDC_KEY, previousTraceId);
+            }
         }
     }
 
@@ -220,12 +280,29 @@ public class AsyncJobWorker {
         Map<JobType, AsyncJobHandler> map = new EnumMap<>(JobType.class);
         for (AsyncJobHandler handler : handlers) {
             JobType type = Objects.requireNonNull(handler.supportedType(), "handler.supportedType() must not be null");
-            AsyncJobHandler previous = map.put(type, handler);
-            if (previous != null) {
+            AsyncJobHandler existing = map.get(type);
+            if (existing == null) {
+                map.put(type, handler);
+                continue;
+            }
+            boolean existingFallback = isFallbackHandler(existing);
+            boolean candidateFallback = isFallbackHandler(handler);
+            if (existingFallback && !candidateFallback) {
+                log.info("Overriding fallback AsyncJobHandler {} with {} for jobType={}",
+                        existing.getClass().getSimpleName(), handler.getClass().getSimpleName(), type);
+                map.put(type, handler);
+            } else if (!existingFallback && candidateFallback) {
+                log.info("Keeping primary AsyncJobHandler {} over fallback {} for jobType={}",
+                        existing.getClass().getSimpleName(), handler.getClass().getSimpleName(), type);
+            } else {
                 throw new IllegalStateException("Duplicate AsyncJobHandler registered for jobType=" + type);
             }
         }
         return Collections.unmodifiableMap(map);
+    }
+
+    private static boolean isFallbackHandler(AsyncJobHandler handler) {
+        return AnnotationUtils.findAnnotation(handler.getClass(), Fallback.class) != null;
     }
 
     private static String requireWorkerId(String workerId) {

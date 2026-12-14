@@ -158,26 +158,36 @@
           AND attempt_count = #{expectedAttemptCount}
     </update>
 
-    <update id="reclaimExpiredLeases">
-        UPDATE async_jobs
+    <select id="reclaimExpiredLeases" resultMap="AsyncJobRecordResultMap">
+        WITH expired AS (
+            SELECT job_id
+            FROM async_jobs
+            WHERE status = 'RUNNING'
+              AND lease_until IS NOT NULL
+              AND lease_until &lt; NOW()
+            ORDER BY lease_until ASC
+            LIMIT 50
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE async_jobs j
         SET status = CASE
-                WHEN attempt_count &lt; max_attempts THEN 'PENDING'
+                WHEN j.attempt_count &lt; j.max_attempts THEN 'PENDING'
                 ELSE 'DEAD_LETTER'
             END,
             next_run_at = CASE
-                WHEN attempt_count &lt; max_attempts
-                    THEN NOW() + (LEAST(#{maxBackoffSeconds}, #{baseBackoffSeconds} * POWER(2, GREATEST(attempt_count - 1, 0))) * INTERVAL '1 second')
-                ELSE next_run_at
+                WHEN j.attempt_count &lt; j.max_attempts
+                    THEN NOW() + (LEAST(#{maxBackoffSeconds}, #{baseBackoffSeconds} * POWER(2, GREATEST(j.attempt_count - 1, 0))) * INTERVAL '1 second')
+                ELSE j.next_run_at
             END,
             lease_until = NULL,
             locked_by = NULL,
             last_error_code = #{errorCode, jdbcType=VARCHAR},
             last_error_message = #{errorMessage, jdbcType=VARCHAR},
             updated_at = NOW()
-        WHERE status = 'RUNNING'
-          AND lease_until IS NOT NULL
-          AND lease_until &lt; NOW()
-    </update>
+        FROM expired
+        WHERE j.job_id = expired.job_id
+        RETURNING j.*
+    </select>
 
     <select id="findById" parameterType="long" resultMap="AsyncJobRecordResultMap">
         SELECT

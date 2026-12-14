@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.EnrollmentMapper">
+
+    <resultMap id="EnrollmentRecordResultMap" type="com.zxh.infrastructure.persistence.EnrollmentRecord">
+        <id property="enrollmentId" column="enrollment_id"/>
+        <result property="studentId" column="student_id"/>
+        <result property="courseInstanceId" column="course_instance_id"/>
+        <result property="enrollStatus" column="enroll_status"/>
+        <result property="preferenceJson" column="preference_jsonb"/>
+        <result property="enrolledAt" column="enrolled_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        enrollment_id,
+        student_id,
+        course_instance_id,
+        enroll_status,
+        preference_jsonb,
+        enrolled_at,
+        updated_at
+    </sql>
+
+    <select id="insertIfAbsent" resultMap="EnrollmentRecordResultMap">
+        INSERT INTO student_enrollments (
+            student_id,
+            course_instance_id,
+            enroll_status,
+            preference_jsonb
+        ) VALUES (
+            #{studentId},
+            #{courseInstanceId},
+            'ACTIVE',
+            '{}'::jsonb
+        )
+        ON CONFLICT (student_id, course_instance_id) DO NOTHING
+        RETURNING <include refid="Base_Column_List"/>
+    </select>
+
+    <select id="findById" parameterType="long" resultMap="EnrollmentRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM student_enrollments
+        WHERE enrollment_id = #{enrollmentId}
+    </select>
+
+    <select id="findByStudentAndCourse" resultMap="EnrollmentRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM student_enrollments
+        WHERE student_id = #{studentId}
+          AND course_instance_id = #{courseInstanceId}
+    </select>
+
+</mapper>

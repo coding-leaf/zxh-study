@@ -26,6 +26,8 @@
         <archunit.version>1.5.1</archunit.version>
         <nimbus-jose-jwt.version>10.11.1</nimbus-jose-jwt.version>
         <resilience4j.version>2.4.0</resilience4j.version>
+        <pdfbox.version>3.0.4</pdfbox.version>
+        <poi.version>5.4.0</poi.version>
     </properties>
 
     <dependencyManagement>
@@ -132,6 +134,34 @@
                     <artifactId>spring-ai-vector-store</artifactId>
                 </exclusion>
             </exclusions>
+        </dependency>
+
+        <!-- Spring AI Alibaba Graph Core (StateGraph only; explicitly exclude spring-ai-rag & vector-store) -->
+        <dependency>
+            <groupId>com.alibaba.cloud.ai</groupId>
+            <artifactId>spring-ai-alibaba-graph-core</artifactId>
+            <exclusions>
+                <exclusion>
+                    <groupId>org.springframework.ai</groupId>
+                    <artifactId>spring-ai-rag</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.springframework.ai</groupId>
+                    <artifactId>spring-ai-vector-store</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+
+        <!-- Pure Java Document Parsers (PDFBox 3.0.x & Apache POI OOXML 5.x) -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>${pdfbox.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>${poi.version}</version>
         </dependency>
 
         <!-- OpenAPI / Swagger UI (Spring Boot 4.2 compatible) -->

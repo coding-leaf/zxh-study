@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: zxh-study-backend
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 12MB
   threads:
     virtual:
       enabled: true
@@ -67,6 +71,8 @@ springdoc:
     path: /v3/api-docs
 
 zxh:
+  storage:
+    local-root-dir: ${ZXH_STORAGE_DIR:./storage}
   ai:
     expected-embedding-dimension: ${AI_EXPECTED_EMBEDDING_DIMENSION:1024}
     time-limiter-seconds: ${AI_TIME_LIMITER_SECONDS:28}
