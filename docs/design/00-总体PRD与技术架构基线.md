@@ -1,6 +1,6 @@
-# 00 - ZXH-Study 总体 PRD 与技术架构基线（v1.0 定稿）
+# 00 - ZXH-Study 总体 PRD 与技术架构基线（v1.1 AI-Native 演进定稿）
 
-> **文档状态**：v1.0 审定定稿（Single Source of Truth）  
+> **文档状态**：v1.1 审定定稿（Single Source of Truth，已纳入 AI-Native 双层工作流编排、出题质检反思环与独立模块学习总控 Agent 决策）  
 > **适用范围**：`ZXH-Study` 纯后端核心引擎重建工程（Java 21 + PostgreSQL 16 + Redis 7）
 
 ---
@@ -35,6 +35,10 @@
    - `LearningEvidence` 严禁原地 `UPDATE`，纠错只能追加 `REVOKE / SUPERSEDE` 冲正记录并通过部分唯一索引防分叉；LLM 超时仅落 `Attempt.PENDING_REGRADE` 状态，绝不写入伪证据；学生主观自评严格隔离在投影表字段内，永不污染客观评测账本。
 4. **2C2G 约束下的单库一体化与端口抽象**：
    - 针对 `2C2G` 真实部署环境做严格内存预算，以 PostgreSQL 16 原生能力与插件一库承担关系数据、向量检索、全文召回与持久化异步队列；对外设与 AI 能力统一抽象 Port 端口层，保留向独立 MQ / 对象存储平滑演进的边界。
+5. **AI-Native 混合双层编排与独立模块学习总控 Agent**：
+   - **底层守住确定性内核**：Append-Only 证据账本、先锁后算归一化掌握度与权限边界由确定性规则与数据库约束硬锁，严禁大模型绕过业务规则直接写库。
+   - **中层混合双层编排**：离线长任务持久化、防重与崩溃租约自愈由 PG `async_jobs` + DB 阶段状态承担；AI 多步条件路由、人机确认断点（Human-in-the-Loop）与出题质检反思环引入 BOM 自带的 `spring-ai-alibaba-graph-core`（`StateGraph`），且**所有图节点内部统一经 `AiPort` 调用模型**，绝不绕过 Resilience4j 保护壳。
+   - **上层单体内独立学习总控 Agent**：不拆独立进程（守住 2C2G），作为单体内独立模块（`com.zxh.application.agent`）对外提供自然语言/意图入口；将全量学习只读查询与动作接口抽象为标准 **Tool**（预留 MCP 扩展口），一期采用非流式结构化响应（正文 + 执行动作清单 + 引用溯源）+ Redis 轻量短期多轮记忆；ArchUnit 强守其**仅调用各业务域 `Application Service`、严禁直连 `Mapper`/DB**，且所有 Tool 强绑定服务端认证 `studentId`、严禁直改 Append-Only 证据账本。
 
 ---
 
@@ -56,7 +60,7 @@
 | 维度 | 锁定选型 | 强制边界与避坑约束 |
 | :--- | :--- | :--- |
 | **语言与主框架** | `Java 21` + `Spring Boot 4.2.0` | **注**：精确 Maven Central BOM 与周边生态传递依赖兼容性在 `M0` 建工程时以实际 `mvn test` 为准实测核验 |
-| **AI 调用层** | `Spring AI Alibaba 2.1.0.0`（严格对齐官方 BOM） | **仅引入轻量模型调用层（`ChatClient` 结构化输出 + `EmbeddingModel`）**；严禁引入 Nacos、Dubbo、微服务注册发现等重型组件；外层必须封装统一 **`AI Port` 接口**，内置**故障注入与零成本压测 Mock 开关** |
+| **AI 调用与编排层** | `Spring AI 2.1.0`（`spring-ai-starter-model-openai`）+ `Spring AI Alibaba 2.1.0.0`（`dashscope` / `graph-core`） | 仅维护**唯一一套**基于框架原生 `ChatClient + EmbeddingModel` 的 `AiPort` 适配器（支持 OpenAI 兼容多端点如 DeepSeek + 硅基流动 `BAAI/bge-m3` 与百炼切换）；显式配置 `timeout=25s`、`max-retries=0` 与外层编程式 `Resilience4j`（`Bulkhead → CircuitBreaker → TimeLimiter=28s`）；严禁引入 Nacos/Dubbo/黑盒 `VectorStore`，**`src/main/java` 不放生产 Mock 类**，真实 Live 实测优先，故障演练桩仅放 `src/test/java` |
 | **数据访问与迁移** | 原生 `MyBatis`（`mybatis-spring-boot-starter 4.0+`）+ `Flyway` | 显式手写核心 SQL（行锁、部分唯一冲突、冲正有效集、混合检索）与自定义 `pgvector TypeHandler`；**禁止使用框架黑盒 `VectorStore`**，向量落库与混合检索统一由自定义 MyBatis 操作 `material_chunks` 表 |
 | **文档解析** | 纯 Java（`Markdown / TXT` + `Apache PDFBox` + `Apache POI`） | 单文件限制 `<= 10MB`；PDFBox 必须启用**临时文件缓冲**防 JVM 堆 OOM；前置**扫描版 PDF 空文本/乱码拦截**；预留 `ParserPort` 扩展口，一期不做图片 OCR/VLM |
 | **并发与韧性** | `Resilience4j` + PG `FOR UPDATE SKIP LOCKED` + `Redis 7` | 外部 LLM/Embedding 调用必须配置超时、熔断与舱壁隔离，**严禁在持有 DB 事务期间发起外部网络 IO**；上传防重用 PG `(enrollment_id, file_sha256)` 唯一索引兜底 + Redis `SET NX EX` 短时防连点；**仅在真正需要多步原子读写（如滑动窗口限流、带 owner token 比对解锁）时使用 Lua 脚本，拒绝伪 Lua 炫技** |
@@ -79,6 +83,7 @@ com.zxh
 1. 单向依赖：`interfaces → application → domain`，`infrastructure → domain`（实现 Port），禁止 `domain` 反向依赖任何外层或框架。
 2. 事务收口：仅 `application` 层允许声明或编排事务边界，严禁 `interfaces` 直接调用 Mapper 或在 `@Transactional` 内调用 `AI Port` / `StoragePort` 网络 IO。
 3. 租户安全：业务数据访问必须显式携带 `student_id` / `enrollment_id` 或 `course_instance_id` 作用域过滤条件。
+4. 总控 Agent 隔离：`com.zxh.application.agent..`（学习总控 Agent 独立模块）仅允许调用各业务域 `Application Service` 与 `AiPort`/短期记忆端口，严禁直接依赖业务域持久化仓储端口或 `infrastructure` 数据访问类。
 
 ---
 
@@ -98,17 +103,17 @@ com.zxh
 
 ---
 
-## 六、纵向切片里程碑路线图
+## 六、垂直 AI-Native 切片里程碑路线图
 
-遵循`单域物理建模(Flyway DDL) → Java 核心实现(含高价值手写练习) → Testcontainers 实测与故障演练 → 答辩级验收 → 下一里程碑`的渐进节奏：
+遵循「以可直接感受的端到端 AI-Native 体验为垂直里程碑、内部按极小切片推进（Flyway DDL → 实现 → 真容器/真大模型实测 → 独立只读验收）」的演进节奏：
 
-| 里程碑 | 核心范围 | 标志性验收成果 |
+| 里程碑 | 极小切片与核心范围 | 标志性验收成果 |
 | :--- | :--- | :--- |
-| **M0：工程底座与 BOM 核验** | Spring Boot 4.2 + Spring AI Alibaba 2.1 + MyBatis 4 + Flyway + PG16/Redis7 Docker Compose + ArchUnit + `AI Port`（含 Mock/故障注入）+ `users` 与 `async_jobs` 底座 | `mvn test` 全绿（含 Testcontainers 连通 PG `pgvector` 与 Redis），证明 2C2G 参数下可稳态启动 |
-| **M1：域 1 + 域 2 闭环** | B-C 知识树与单层 `C_Ext` 逻辑视图合成；材料上传防重、三态分类门禁、PDFBox/POI 解析+乱码拦截、`async_jobs` 租约自愈、`material_chunks` 混合检索（HNSW + 全文 RRF） | 实测并发重复上传防重、扫描 PDF 拦截、强制 Kill Worker 后租约到期自动恢复 |
-| **M2：域 3 证据账本与异步批改** | 四阶模型（`Attempt`/`Assessment`/`LearningEvidence`/`MasteryState`）、纯 Append-Only 冲正与防分叉、先锁后算投影重算、客观秒判 + 主观异步 Rubric 批改 + 超时 `PENDING_REGRADE` 重试 | 多线程并发回写同一节点零丢更新测试通过、并发重复冲正被部分唯一索引拦截、模拟 LLM 超时不污染账本 |
-| **M3：域 4 推荐与练习闭环** | 链路 06 双分支推荐（活跃去重部分唯一 + `IN_PROGRESS` 保护）+ 链路 08 分级题库、`PracticeSession` 组卷幂等与全卷落定流转 | 实测证据不足发诊断测验 vs 证据充分发强化建议、并发重算不终止 `IN_PROGRESS` 练习 |
-| **M4：资源多实例 + 压测可观测收官** | 链路 07 `EXPLANATION_DOC` 资源系列并存与同事务原子翻转；Micrometer/Prometheus 指标、k6/JMeter 压测与 2C2G 内存/P99 实测报告 | 并发发布不触发双 `LATEST_ACTIVE` 冲突；沉淀完整压测数据与面试防御手册 |
+| **M0：工程底座收官（已完成）** | `M0.1` 工程底座与 ArchUnit；`M0.2` JWT 与 Redis `token_version` 即时吊销；`M0.3` PG `async_jobs`（`SKIP LOCKED` + 租约自愈 + 虚拟线程限流）；`M0.4` 统一 `AiPort` + 编程式 Resilience4j + 真实 DeepSeek/硅基流动 Live 实测 | `mvn test` 36/36 全绿（含真 PG16/Redis7 + 真 DeepSeek 结构化输出 + 真硅基流动 1024 维批量向量化） |
+| **V1：资料消化 `StateGraph` + 混合 RAG + 学习总控 Agent 骨架** | **`V1a`**：极简 $B_0$ 种子课程树与选课 + `StoragePort`（本地卷+孤儿补偿）+ 秒级上传防重 + 接入 `graph-core` 跑通 `MaterialIngestionGraph` 前 2 节点（0-Token 扫描乱码拦截 → AI 三态分类与 `AWAITING_CONFIRM` 人工断点续跑）；<br/>**`V1b`**：`PgVectorTypeHandler` + `MaterialIngestionGraph` 后 2 节点（AI 语义拆解 `MaterialItem`/节点挂载/挖掘 `ConceptCandidate` → 1024 维批量入库）+ HNSW/全文 RRF 混合检索；<br/>**`V1c`**：单体内独立模块「学习总控 Agent」骨架（ArchUnit 禁直连 DB + Redis 轻量短期记忆 + 结构化动作与引用溯源返回），挂入首批标准 Tool（查树、查资料、搜笔记、确认分类、采纳超纲概念转 `C_Ext`） | 传一份真实笔记/PDF → 实测扫描件 0-Token 拦截与标签冲突人工确认断点续跑 → 语义拆解与 1024 维混合 RAG 召回 → 用自然语言指挥总控 Agent 查笔记、确认分类与采纳概念 |
+| **V2：蓝图自适应出题 `StateGraph` 质检环 + 证据账本与双分支推荐** | 题库与蓝图驱动自适应出题 `QuestionOrchestrationGraph`（`VERIFIED` 召回 → 个人笔记 RAG 补题 → AI 独立解题质检最多重写 2 轮）；`PracticeSession` 开卷幂等与全卷落定；客观秒判 + 主观异步 Rubric 批改 + 超时 `PENDING_REGRADE`；Append-Only 证据冲正、先锁后算归一化掌握度与双分支推荐；全量注册为总控 Agent 新 Tool | 实测 AI 出题独立解题质检拦截劣质题、多线程并发重算零丢更新、并发冲正被部分唯一拦截、LLM 超时不污染账本、证据不足发诊断 vs 充分且薄弱发强化 |
+| **V3：定制 Markdown 讲解生成与原子版本翻转** | `personalized_resource_instances` + 结合个人笔记与错因的 `EXPLANATION_DOC` 生成工作流 + 同系列无冲突原子翻转 `LATEST_ACTIVE` + 热插拔注册总控 Agent 讲解 Tool | 并发发布零触发双 `LATEST_ACTIVE` 冲突，生成失败零影响线上版本，总控 Agent 一键触发并回溯引用来源 |
+| **V4：多机构 $B_x$ 隔离 + 2C2G 压测可观测收官** | 补齐机构派生课 $B_x$ 跨校隔离、Micrometer/Prometheus 指标、k6/JMeter 压测与 2C2G 内存/P99 实测报告 | 完整 2C2G 压测报告与架构答辩防御手册收官 |
 
 ---
 

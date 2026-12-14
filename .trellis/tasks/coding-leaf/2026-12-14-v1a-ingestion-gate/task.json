@@ -1,0 +1,9 @@
+{
+  "slug": "v1a-ingestion-gate",
+  "dirName": "2026-12-14-v1a-ingestion-gate",
+  "title": "v1a-ingestion-gate",
+  "owner": "coding-leaf",
+  "status": "planning",
+  "createdAt": "2026-12-14T06:13:30.469Z",
+  "baseCommit": "6b84429ac5a56729a2b74532c0e5d52d40ae131a"
+}
