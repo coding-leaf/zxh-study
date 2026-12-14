@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.MaterialChunkMapper">
+
+    <resultMap id="MaterialChunkRecordResultMap" type="com.zxh.infrastructure.persistence.MaterialChunkRecord">
+        <id property="chunkId" column="chunk_id"/>
+        <result property="materialId" column="material_id"/>
+        <result property="itemId" column="item_id"/>
+        <result property="enrollmentId" column="enrollment_id"/>
+        <result property="studentId" column="student_id"/>
+        <result property="chunkIndex" column="chunk_index"/>
+        <result property="chunkText" column="chunk_text"/>
+        <result property="charLength" column="char_length"/>
+        <result property="embedding" column="embedding"
+                typeHandler="com.zxh.infrastructure.persistence.typehandler.PgVectorTypeHandler"/>
+        <result property="embeddingModelVersion" column="embedding_model_version"/>
+        <result property="createdAt" column="created_at"/>
+    </resultMap>
+
+    <resultMap id="HybridSearchHitRecordResultMap" type="com.zxh.infrastructure.persistence.HybridSearchHitRecord">
+        <id property="chunkId" column="chunk_id"/>
+        <result property="materialId" column="material_id"/>
+        <result property="materialTitle" column="material_title"/>
+        <result property="itemId" column="item_id"/>
+        <result property="sourceLocator" column="source_locator"/>
+        <result property="chunkText" column="chunk_text"/>
+        <result property="vectorScore" column="vector_score"/>
+        <result property="lexicalScore" column="lexical_score"/>
+        <result property="rrfScore" column="rrf_score"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        chunk_id,
+        material_id,
+        item_id,
+        enrollment_id,
+        student_id,
+        chunk_index,
+        chunk_text,
+        char_length,
+        embedding,
+        embedding_model_version,
+        created_at
+    </sql>
+
+    <sql id="Chunk_Scope_Filter">
+        WHERE c.enrollment_id = #{enrollmentId}
+        <if test="materialId != null">
+          AND c.material_id = #{materialId}
+        </if>
+        <if test="targetNodeType != null and targetNodeId != null">
+          AND EXISTS (
+              SELECT 1
+              FROM material_item_node_refs r
+              WHERE r.item_id = c.item_id
+                AND r.enrollment_id = c.enrollment_id
+                AND r.target_node_type = #{targetNodeType}
+                AND r.target_node_id = #{targetNodeId}
+          )
+        </if>
+    </sql>
+
+    <delete id="deleteByMaterialId" parameterType="long">
+        DELETE FROM material_chunks
+        WHERE material_id = #{materialId}
+    </delete>
+
+    <insert id="insertBatch">
+        INSERT INTO material_chunks (
+            material_id,
+            item_id,
+            enrollment_id,
+            student_id,
+            chunk_index,
+            chunk_text,
+            char_length,
+            embedding,
+            embedding_model_version
+        ) VALUES
+        <foreach collection="chunks" item="c" separator=",">
+            (
+                #{c.materialId},
+                #{c.itemId},
+                #{c.enrollmentId},
+                #{c.studentId},
+                #{c.chunkIndex},
+                #{c.chunkText},
+                #{c.charLength},
+                #{c.embedding, typeHandler=com.zxh.infrastructure.persistence.typehandler.PgVectorTypeHandler},
+                #{c.embeddingModelVersion}
+            )
+        </foreach>
+    </insert>
+
+    <select id="findByMaterialId" parameterType="long" resultMap="MaterialChunkRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM material_chunks
+        WHERE material_id = #{materialId}
+        ORDER BY item_id ASC, chunk_index ASC
+    </select>
+
+    <select id="hybridSearch" resultMap="HybridSearchHitRecordResultMap">
+        WITH vector_candidates AS (
+            SELECT
+                c.chunk_id,
+                (1.0 - (c.embedding &lt;=&gt; #{queryVector, typeHandler=com.zxh.infrastructure.persistence.typehandler.PgVectorTypeHandler}))::double precision AS vector_score
+            FROM material_chunks c
+            <include refid="Chunk_Scope_Filter"/>
+            ORDER BY c.embedding &lt;=&gt; #{queryVector, typeHandler=com.zxh.infrastructure.persistence.typehandler.PgVectorTypeHandler} ASC
+            LIMIT 20
+        ),
+        vector_ranked AS (
+            SELECT
+                chunk_id,
+                vector_score,
+                ROW_NUMBER() OVER (ORDER BY vector_score DESC, chunk_id ASC) AS vec_rank
+            FROM vector_candidates
+        ),
+        lexical_candidates AS (
+            SELECT
+                c.chunk_id,
+                (
+                    ts_rank_cd(c.tsv, plainto_tsquery('simple', #{queryText}))
+                    + word_similarity(#{queryText}, c.chunk_text)
+                    + CASE
+                        WHEN c.chunk_text ILIKE '%' || #{escapedLikeQuery} || '%' ESCAPE '\' THEN 0.5
+                        ELSE 0.0
+                      END
+                )::double precision AS lexical_score
+            FROM material_chunks c
+            <include refid="Chunk_Scope_Filter"/>
+              AND (
+                  c.tsv @@ plainto_tsquery('simple', #{queryText})
+                  OR c.chunk_text ILIKE '%' || #{escapedLikeQuery} || '%' ESCAPE '\'
+                  OR word_similarity(#{queryText}, c.chunk_text) &gt;= 0.25
+              )
+            ORDER BY lexical_score DESC, c.chunk_id ASC
+            LIMIT 20
+        ),
+        lexical_ranked AS (
+            SELECT
+                chunk_id,
+                lexical_score,
+                ROW_NUMBER() OVER (ORDER BY lexical_score DESC, chunk_id ASC) AS lex_rank
+            FROM lexical_candidates
+        ),
+        rrf_fused AS (
+            SELECT
+                COALESCE(v.chunk_id, l.chunk_id) AS chunk_id,
+                COALESCE(v.vector_score, 0.0)::double precision AS vector_score,
+                COALESCE(l.lexical_score, 0.0)::double precision AS lexical_score,
+                (
+                    COALESCE(1.0 / (60.0 + v.vec_rank), 0.0)
+                    + COALESCE(1.0 / (60.0 + l.lex_rank), 0.0)
+                )::double precision AS rrf_score
+            FROM vector_ranked v
+            FULL OUTER JOIN lexical_ranked l ON v.chunk_id = l.chunk_id
+        )
+        SELECT
+            c.chunk_id,
+            c.material_id,
+            m.title AS material_title,
+            c.item_id,
+            mi.source_locator,
+            c.chunk_text,
+            f.vector_score,
+            f.lexical_score,
+            f.rrf_score
+        FROM rrf_fused f
+        INNER JOIN material_chunks c ON c.chunk_id = f.chunk_id
+        INNER JOIN material_items mi ON mi.item_id = c.item_id
+        INNER JOIN materials m ON m.material_id = c.material_id
+        ORDER BY f.rrf_score DESC, f.vector_score DESC, f.lexical_score DESC, c.chunk_id ASC
+        LIMIT #{topK}
+    </select>
+
+</mapper>

@@ -101,6 +101,16 @@
         RETURNING j.*
     </select>
 
+    <update id="extendLease">
+        UPDATE async_jobs
+        SET lease_until = NOW() + (#{leaseSeconds} * INTERVAL '1 second'),
+            updated_at = NOW()
+        WHERE job_id = #{jobId}
+          AND status = 'RUNNING'
+          AND locked_by = #{workerId}
+          AND attempt_count = #{expectedAttemptCount}
+    </update>
+
     <update id="markSucceeded">
         UPDATE async_jobs
         SET status = 'SUCCEEDED',

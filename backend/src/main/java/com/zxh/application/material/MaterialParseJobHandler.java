@@ -46,9 +46,9 @@ public class MaterialParseJobHandler implements AsyncJobHandler {
     @Override
     public void handle(AsyncJob job) {
         long materialId = extractMaterialId(job);
-        log.info("Starting MaterialIngestionGraph execution: jobId={}, bizKey={}, materialId={}",
-                job.jobId(), job.bizKey(), materialId);
-        ingestionGraph.execute(materialId);
+        log.info("Starting MaterialIngestionGraph execution: jobId={}, bizKey={}, materialId={}, lockedBy={}, attemptCount={}",
+                job.jobId(), job.bizKey(), materialId, job.lockedBy(), job.attemptCount());
+        ingestionGraph.execute(materialId, job.jobId(), job.lockedBy(), job.attemptCount());
     }
 
     @Override

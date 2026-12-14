@@ -17,4 +17,8 @@ public interface AiPort {
         }
         return embedBatch(List.of(text)).getFirst();
     }
+
+    default String embeddingModelVersion() {
+        return "unknown";
+    }
 }

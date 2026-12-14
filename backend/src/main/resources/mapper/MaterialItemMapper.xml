@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.MaterialItemMapper">
+
+    <resultMap id="MaterialItemRecordResultMap" type="com.zxh.infrastructure.persistence.MaterialItemRecord">
+        <id property="itemId" column="item_id"/>
+        <result property="materialId" column="material_id"/>
+        <result property="enrollmentId" column="enrollment_id"/>
+        <result property="studentId" column="student_id"/>
+        <result property="itemSeq" column="item_seq"/>
+        <result property="itemType" column="item_type"/>
+        <result property="sourceLocator" column="source_locator"/>
+        <result property="rawContent" column="raw_content"/>
+        <result property="hasIdentifiableAttempt" column="has_identifiable_attempt"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <resultMap id="MaterialItemNodeRefRecordResultMap" type="com.zxh.infrastructure.persistence.MaterialItemNodeRefRecord">
+        <id property="refId" column="ref_id"/>
+        <result property="itemId" column="item_id"/>
+        <result property="enrollmentId" column="enrollment_id"/>
+        <result property="targetNodeType" column="target_node_type"/>
+        <result property="targetNodeId" column="target_node_id"/>
+        <result property="relationSource" column="relation_source"/>
+        <result property="relevanceWeight" column="relevance_weight"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Item_Column_List">
+        item_id,
+        material_id,
+        enrollment_id,
+        student_id,
+        item_seq,
+        item_type,
+        source_locator,
+        raw_content,
+        has_identifiable_attempt,
+        created_at,
+        updated_at
+    </sql>
+
+    <sql id="NodeRef_Column_List">
+        ref_id,
+        item_id,
+        enrollment_id,
+        target_node_type,
+        target_node_id,
+        relation_source,
+        relevance_weight,
+        created_at,
+        updated_at
+    </sql>
+
+    <delete id="deleteByMaterialId" parameterType="long">
+        DELETE FROM material_items
+        WHERE material_id = #{materialId}
+    </delete>
+
+    <select id="insert" parameterType="com.zxh.infrastructure.persistence.MaterialItemRecord" resultMap="MaterialItemRecordResultMap">
+        INSERT INTO material_items (
+            material_id,
+            enrollment_id,
+            student_id,
+            item_seq,
+            item_type,
+            source_locator,
+            raw_content,
+            has_identifiable_attempt
+        ) VALUES (
+            #{materialId},
+            #{enrollmentId},
+            #{studentId},
+            #{itemSeq},
+            #{itemType},
+            #{sourceLocator, jdbcType=VARCHAR},
+            #{rawContent},
+            #{hasIdentifiableAttempt}
+        )
+        RETURNING <include refid="Item_Column_List"/>
+    </select>
+
+    <select id="insertNodeRefsBatch" resultMap="MaterialItemNodeRefRecordResultMap">
+        INSERT INTO material_item_node_refs (
+            item_id,
+            enrollment_id,
+            target_node_type,
+            target_node_id,
+            relation_source,
+            relevance_weight
+        ) VALUES
+        <foreach collection="refs" item="r" separator=",">
+            (
+                #{r.itemId},
+                #{r.enrollmentId},
+                #{r.targetNodeType},
+                #{r.targetNodeId},
+                #{r.relationSource},
+                #{r.relevanceWeight}
+            )
+        </foreach>
+        RETURNING <include refid="NodeRef_Column_List"/>
+    </select>
+
+    <select id="findByMaterialId" parameterType="long" resultMap="MaterialItemRecordResultMap">
+        SELECT <include refid="Item_Column_List"/>
+        FROM material_items
+        WHERE material_id = #{materialId}
+        ORDER BY item_seq ASC, item_id ASC
+    </select>
+
+    <select id="findByItemIds" resultMap="MaterialItemRecordResultMap">
+        SELECT <include refid="Item_Column_List"/>
+        FROM material_items
+        WHERE item_id IN
+        <foreach collection="itemIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY material_id ASC, item_seq ASC, item_id ASC
+    </select>
+
+    <select id="findNodeRefsByItemIds" resultMap="MaterialItemNodeRefRecordResultMap">
+        SELECT <include refid="NodeRef_Column_List"/>
+        FROM material_item_node_refs
+        WHERE item_id IN
+        <foreach collection="itemIds" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        ORDER BY item_id ASC, relevance_weight DESC, ref_id ASC
+    </select>
+
+</mapper>

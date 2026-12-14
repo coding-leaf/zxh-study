@@ -23,6 +23,8 @@ public interface AsyncJobRepositoryPort {
 
     Optional<AsyncJob> claimNextPendingJob(String workerId, Duration leaseDuration);
 
+    boolean extendLease(long jobId, String workerId, int expectedAttemptCount, Duration leaseDuration);
+
     boolean markSucceeded(long jobId, String workerId, int expectedAttemptCount);
 
     boolean markRetryPending(

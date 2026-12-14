@@ -27,6 +27,13 @@ public interface AsyncJobMapper {
             @Param("leaseSeconds") double leaseSeconds
     );
 
+    int extendLease(
+            @Param("jobId") long jobId,
+            @Param("workerId") String workerId,
+            @Param("expectedAttemptCount") int expectedAttemptCount,
+            @Param("leaseSeconds") double leaseSeconds
+    );
+
     int markSucceeded(
             @Param("jobId") long jobId,
             @Param("workerId") String workerId,

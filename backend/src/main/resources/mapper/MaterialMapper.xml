@@ -180,7 +180,7 @@
             version_no = version_no + 1,
             updated_at = NOW()
         WHERE material_id = #{materialId}
-          AND parsing_status NOT IN ('COMPLETED', 'FAILED', 'CLASSIFICATION_READY', 'AWAITING_CONFIRM')
+          AND parsing_status NOT IN ('COMPLETED', 'FAILED', 'AWAITING_CONFIRM')
     </update>
 
 </mapper>

@@ -7,6 +7,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.restclient.RestClientCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 
 import java.net.http.HttpClient;
@@ -34,7 +35,17 @@ public class AiPortConfiguration {
     }
 
     @Bean(destroyMethod = "close")
-    AiPort resilientAiPortAdapter(SpringAiInvocation invocation, AiProperties properties) {
-        return new ResilientAiPortAdapter(invocation, properties);
+    AiPort resilientAiPortAdapter(SpringAiInvocation invocation, AiProperties properties, Environment environment) {
+        String embeddingModelVersion = resolveEmbeddingModelVersion(environment);
+        return new ResilientAiPortAdapter(invocation, properties, embeddingModelVersion);
+    }
+
+    static String resolveEmbeddingModelVersion(Environment environment) {
+        String provider = environment.getProperty("spring.ai.model.embedding", "openai");
+        String modelProperty = (provider != null && "dashscope".equalsIgnoreCase(provider.trim()))
+                ? "spring.ai.dashscope.embedding.options.model"
+                : "spring.ai.openai.embedding.options.model";
+        String model = environment.getProperty(modelProperty);
+        return (model == null || model.isBlank()) ? "unknown" : model.trim();
     }
 }

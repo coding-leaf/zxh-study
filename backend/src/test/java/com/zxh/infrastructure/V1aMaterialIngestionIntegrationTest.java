@@ -142,6 +142,9 @@ class V1aMaterialIngestionIntegrationTest {
 
     static final class ControllableAiPort implements AiPort {
         final AtomicInteger chatCallCount = new AtomicInteger();
+        final AtomicInteger classifyCallCount = new AtomicInteger();
+        final AtomicInteger decomposeCallCount = new AtomicInteger();
+        final AtomicInteger embedBatchCallCount = new AtomicInteger();
         final AtomicReference<BiFunction<String, String, Object>> responder = new AtomicReference<>(
                 (sys, user) -> new MaterialIngestionGraph.ClassificationAiReply(
                         MaterialTag.LECTURE_NOTES.name(),
@@ -149,26 +152,68 @@ class V1aMaterialIngestionIntegrationTest {
                         "文档以概念与原理解释为主，符合讲义笔记特征"
                 )
         );
+        final AtomicReference<BiFunction<String, String, MaterialIngestionGraph.DecomposeAiReply>> decomposeResponder =
+                new AtomicReference<>((sys, user) -> new MaterialIngestionGraph.DecomposeAiReply(
+                        List.of(new MaterialIngestionGraph.DecomposeItemPlan(
+                                "CONTENT_SECTION",
+                                0,
+                                0,
+                                false,
+                                List.of(2L)
+                        )),
+                        List.of()
+                ));
 
         @Override
         @SuppressWarnings("unchecked")
         public <T> T chatForObject(String systemPrompt, String userPrompt, Class<T> responseType) {
             chatCallCount.incrementAndGet();
+            if (responseType == MaterialIngestionGraph.DecomposeAiReply.class) {
+                decomposeCallCount.incrementAndGet();
+                return (T) decomposeResponder.get().apply(systemPrompt, userPrompt);
+            }
+            classifyCallCount.incrementAndGet();
             Object reply = responder.get().apply(systemPrompt, userPrompt);
             return (T) reply;
         }
 
         @Override
         public List<float[]> embedBatch(List<String> texts) {
-            throw new UnsupportedOperationException("V1a does not call embedBatch");
+            embedBatchCallCount.incrementAndGet();
+            return texts.stream().map(ControllableAiPort::deterministicVector).toList();
+        }
+
+        @Override
+        public String embeddingModelVersion() {
+            return "test-stub-bge-m3-1024";
+        }
+
+        private static float[] deterministicVector(String text) {
+            float[] vec = new float[1024];
+            int bucket = Math.floorMod(text != null ? text.hashCode() : 0, 1024);
+            vec[bucket] = 1.0f;
+            return vec;
         }
 
         void reset() {
             chatCallCount.set(0);
+            classifyCallCount.set(0);
+            decomposeCallCount.set(0);
+            embedBatchCallCount.set(0);
             responder.set((sys, user) -> new MaterialIngestionGraph.ClassificationAiReply(
                     MaterialTag.LECTURE_NOTES.name(),
                     new BigDecimal("0.91"),
                     "文档以概念与原理解释为主，符合讲义笔记特征"
+            ));
+            decomposeResponder.set((sys, user) -> new MaterialIngestionGraph.DecomposeAiReply(
+                    List.of(new MaterialIngestionGraph.DecomposeItemPlan(
+                            "CONTENT_SECTION",
+                            0,
+                            0,
+                            false,
+                            List.of(2L)
+                    )),
+                    List.of()
             ));
         }
     }
@@ -461,7 +506,7 @@ class V1aMaterialIngestionIntegrationTest {
         String token = registerAndLogin("flow_user", "flow@example.com");
         long enrollmentId = enroll(token, 1L);
 
-        // Part A: Real DOCX + matching AI tag (>= 0.60) -> AUTO_PASSED + CLASSIFICATION_READY
+        // Part A: Real DOCX + matching AI tag (>= 0.60) -> AUTO_PASSED -> DECOMPOSING -> EMBEDDING -> COMPLETED (.parsed.json cleaned)
         byte[] realDocxBytes = createRealDocx(
                 "第一章 线性表与复杂度讲义",
                 "数组在内存中连续存储，支持 O(1) 随机访问；链表通过指针串联节点，头插与已知前驱删除均为 O(1)。"
@@ -486,9 +531,11 @@ class V1aMaterialIngestionIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.classificationStatus").value(ClassificationStatus.AUTO_PASSED.name()))
                 .andExpect(jsonPath("$.data.confirmedTag").value(MaterialTag.LECTURE_NOTES.name()))
-                .andExpect(jsonPath("$.data.parsingStatus").value(ParsingStatus.CLASSIFICATION_READY.name()));
+                .andExpect(jsonPath("$.data.parsingStatus").value(ParsingStatus.COMPLETED.name()));
+        Material autoCompleted = materialRepositoryPort.findById(autoUploaded.materialId()).orElseThrow();
+        assertThat(storagePort.exists(autoCompleted.storageUri() + MaterialIngestionGraph.PARSED_SIDECAR_SUFFIX)).isFalse();
 
-        // Part B: Real PDF + mismatched AI tag -> AWAITING_CONFIRM -> immediate confirm-classification (v{newVer}) -> reuse .parsed.json (0 second parse!)
+        // Part B: Real PDF + mismatched AI tag -> AWAITING_CONFIRM -> immediate confirm-classification (v{newVer}) -> reuse .parsed.json (0 second parse!) -> COMPLETED
         parserPort.reset();
         aiPort.reset();
 
@@ -505,7 +552,8 @@ class V1aMaterialIngestionIntegrationTest {
         UploadedMaterial mismatchUploaded = uploadMaterial(token, enrollmentId, pdfFile, MaterialTag.LECTURE_NOTES, "数据结构习题集");
         assertThat(asyncJobWorker.pollAndProcessOnce("v1a-flow-worker")).isTrue();
         assertThat(parserPort.callCount.get()).isEqualTo(1);
-        assertThat(aiPort.chatCallCount.get()).isEqualTo(1);
+        assertThat(aiPort.classifyCallCount.get()).isEqualTo(1);
+        assertThat(aiPort.decomposeCallCount.get()).isZero();
 
         Material awaiting = materialRepositoryPort.findById(mismatchUploaded.materialId()).orElseThrow();
         assertThat(awaiting.classificationStatus()).isEqualTo(ClassificationStatus.AWAITING_CONFIRM);
@@ -535,15 +583,18 @@ class V1aMaterialIngestionIntegrationTest {
         AsyncJob resumedJob = asyncJobRepositoryPort.findById(resumeJobId).orElseThrow();
         assertThat(resumedJob.bizKey()).isEqualTo("material:" + mismatchUploaded.materialId() + ":v" + newVersionNo);
 
-        // Worker resumes -> MUST hit .parsed.json sidecar (parserPort NOT called again, aiPort NOT called again!)
+        // Worker resumes -> MUST hit .parsed.json sidecar (parserPort NOT called again, Stage 2 classify NOT called again!) and complete Stage 3 + 4
         assertThat(asyncJobWorker.pollAndProcessOnce("v1a-resume-worker")).isTrue();
         assertThat(parserPort.callCount.get()).isEqualTo(1);
-        assertThat(aiPort.chatCallCount.get()).isEqualTo(1);
+        assertThat(aiPort.classifyCallCount.get()).isEqualTo(1);
+        assertThat(aiPort.decomposeCallCount.get()).isEqualTo(1);
+        assertThat(aiPort.embedBatchCallCount.get()).isEqualTo(1);
 
-        Material ready = materialRepositoryPort.findById(mismatchUploaded.materialId()).orElseThrow();
-        assertThat(ready.classificationStatus()).isEqualTo(ClassificationStatus.USER_CONFIRMED);
-        assertThat(ready.confirmedTag()).isEqualTo(MaterialTag.EXERCISE_SET);
-        assertThat(ready.parsingStatus()).isEqualTo(ParsingStatus.CLASSIFICATION_READY);
+        Material completed = materialRepositoryPort.findById(mismatchUploaded.materialId()).orElseThrow();
+        assertThat(completed.classificationStatus()).isEqualTo(ClassificationStatus.USER_CONFIRMED);
+        assertThat(completed.confirmedTag()).isEqualTo(MaterialTag.EXERCISE_SET);
+        assertThat(completed.parsingStatus()).isEqualTo(ParsingStatus.COMPLETED);
+        assertThat(storagePort.exists(completed.storageUri() + MaterialIngestionGraph.PARSED_SIDECAR_SUFFIX)).isFalse();
     }
 
     @Test
@@ -602,7 +653,7 @@ class V1aMaterialIngestionIntegrationTest {
         String token = registerAndLogin("guard_user", "guard@example.com");
         long enrollmentId = enroll(token, 1L);
 
-        // Case 1: Material already reached CLASSIFICATION_READY -> dead-letter callback MUST NOT overwrite it to FAILED
+        // Case 1: Material already reached COMPLETED -> dead-letter callback MUST NOT overwrite it to FAILED
         aiPort.responder.set((sys, user) -> new MaterialIngestionGraph.ClassificationAiReply(
                 MaterialTag.LECTURE_NOTES.name(),
                 new BigDecimal("0.95"),
@@ -617,7 +668,7 @@ class V1aMaterialIngestionIntegrationTest {
         UploadedMaterial readyUploaded = uploadMaterial(token, enrollmentId, readyMd, MaterialTag.LECTURE_NOTES, "堆讲义");
         assertThat(asyncJobWorker.pollAndProcessOnce("guard-worker-1")).isTrue();
         assertThat(materialRepositoryPort.findById(readyUploaded.materialId()).orElseThrow().parsingStatus())
-                .isEqualTo(ParsingStatus.CLASSIFICATION_READY);
+                .isEqualTo(ParsingStatus.COMPLETED);
 
         // Simulate crash before markSucceeded on last attempt -> lease expiry moves job to DEAD_LETTER & calls onDeadLetter
         jdbcTemplate.update(
@@ -628,9 +679,9 @@ class V1aMaterialIngestionIntegrationTest {
         assertThat(asyncJobRepositoryPort.findById(readyUploaded.jobId()).orElseThrow().status())
                 .isEqualTo(JobStatus.DEAD_LETTER);
 
-        Material stillReady = materialRepositoryPort.findById(readyUploaded.materialId()).orElseThrow();
-        assertThat(stillReady.parsingStatus()).isEqualTo(ParsingStatus.CLASSIFICATION_READY);
-        assertThat(stillReady.failureCode()).isNull();
+        Material stillCompleted = materialRepositoryPort.findById(readyUploaded.materialId()).orElseThrow();
+        assertThat(stillCompleted.parsingStatus()).isEqualTo(ParsingStatus.COMPLETED);
+        assertThat(stillCompleted.failureCode()).isNull();
 
         // Case 2: Material already in AWAITING_CONFIRM -> crash re-entry MUST skip (0 AI calls, no EXTRACTING regression)
         // AND dead-letter callback MUST NOT overwrite AWAITING_CONFIRM to FAILED

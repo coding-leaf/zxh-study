@@ -49,12 +49,17 @@ public class ResilientAiPortAdapter implements AiPort, AutoCloseable {
 
     private final SpringAiInvocation invocation;
     private final int expectedEmbeddingDimension;
+    private final String embeddingModelVersion;
     private final Bulkhead bulkhead;
     private final CircuitBreaker circuitBreaker;
     private final TimeLimiter timeLimiter;
     private final ExecutorService executorService;
 
     public ResilientAiPortAdapter(SpringAiInvocation invocation, AiProperties properties) {
+        this(invocation, properties, "unknown");
+    }
+
+    public ResilientAiPortAdapter(SpringAiInvocation invocation, AiProperties properties, String embeddingModelVersion) {
         this(
                 invocation,
                 properties.expectedEmbeddingDimension(),
@@ -63,7 +68,8 @@ public class ResilientAiPortAdapter implements AiPort, AutoCloseable {
                 properties.cbFailureRate(),
                 properties.cbMinimumCalls(),
                 properties.cbSlidingWindowSize(),
-                Duration.ofSeconds(properties.cbWaitOpenSeconds())
+                Duration.ofSeconds(properties.cbWaitOpenSeconds()),
+                embeddingModelVersion
         );
     }
 
@@ -77,11 +83,38 @@ public class ResilientAiPortAdapter implements AiPort, AutoCloseable {
             int cbSlidingWindowSize,
             Duration cbWaitOpenDuration
     ) {
+        this(
+                invocation,
+                expectedEmbeddingDimension,
+                bulkheadMaxConcurrent,
+                timeLimiterDuration,
+                cbFailureRate,
+                cbMinimumCalls,
+                cbSlidingWindowSize,
+                cbWaitOpenDuration,
+                "unknown"
+        );
+    }
+
+    public ResilientAiPortAdapter(
+            SpringAiInvocation invocation,
+            int expectedEmbeddingDimension,
+            int bulkheadMaxConcurrent,
+            Duration timeLimiterDuration,
+            float cbFailureRate,
+            int cbMinimumCalls,
+            int cbSlidingWindowSize,
+            Duration cbWaitOpenDuration,
+            String embeddingModelVersion
+    ) {
         this.invocation = Objects.requireNonNull(invocation, "invocation must not be null");
         if (expectedEmbeddingDimension <= 0) {
             throw new IllegalArgumentException("expectedEmbeddingDimension must be positive");
         }
         this.expectedEmbeddingDimension = expectedEmbeddingDimension;
+        this.embeddingModelVersion = (embeddingModelVersion == null || embeddingModelVersion.isBlank())
+                ? "unknown"
+                : embeddingModelVersion.trim();
         Objects.requireNonNull(timeLimiterDuration, "timeLimiterDuration must not be null");
         Objects.requireNonNull(cbWaitOpenDuration, "cbWaitOpenDuration must not be null");
 
@@ -153,6 +186,11 @@ public class ResilientAiPortAdapter implements AiPort, AutoCloseable {
             validateEmbeddings(vectors, immutableTexts.size());
             return vectors;
         });
+    }
+
+    @Override
+    public String embeddingModelVersion() {
+        return embeddingModelVersion;
     }
 
     public CircuitBreaker.State circuitBreakerState() {

@@ -1,0 +1,86 @@
+### V1b Semantic Decomposition, Knowledge Mounting & Hybrid RRF RAG HTTP Smoke Collection
+@baseUrl = http://localhost:8080
+@token = replace-with-jwt-access-token
+@enrollmentId = 1
+@materialId = 1
+@courseNodeId = 1
+
+### 1. Register a student account
+POST {{baseUrl}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "username": "v1b_student",
+  "email": "v1b_student@example.com",
+  "password": "Password123!"
+}
+
+### 2. Login and obtain JWT accessToken
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "v1b_student",
+  "password": "Password123!"
+}
+
+### 3. Enroll into B0 public course (courseInstanceId = 1)
+POST {{baseUrl}}/api/v1/enrollments
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "courseInstanceId": 1
+}
+
+### 4. Upload a study material -> triggers Stage 1..4 ingestion (COMPLETED)
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/materials?userInitialTag=LECTURE_NOTES&title=数据结构红黑树与跳表讲义
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=WebAppBoundary
+
+--WebAppBoundary
+Content-Disposition: form-data; name="file"; filename="rbt-skiplist-notes.md"
+Content-Type: text/markdown
+
+# 二叉搜索树与平衡树
+二叉搜索树（BST）在有序插入时会退化为链表，最坏查找复杂度退化为 O(n)。
+通过红黑树的颜色约束与旋转操作，可将树高严格控制在 2*log2(n+1) 以内。
+
+# 拓展：Skip List 跳表
+跳表通过多层随机索引链表实现期望 O(log n) 的查找与插入，是 Redis ZSET 的底层核心结构之一。
+--WebAppBoundary--
+
+### 5. Poll material status until parsingStatus == COMPLETED
+GET {{baseUrl}}/api/v1/materials/{{materialId}}
+Authorization: Bearer {{token}}
+
+### 6. Query decomposed MaterialItems & mounted CourseNodes
+GET {{baseUrl}}/api/v1/materials/{{materialId}}/items
+Authorization: Bearer {{token}}
+
+### 7. Query PENDING out-of-syllabus ConceptCandidates for the enrollment
+GET {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/concept-candidates
+Authorization: Bearer {{token}}
+
+### 8. Hybrid RRF Search (semantic HNSW + lexical tsvector/word_similarity/ILIKE)
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/materials/search
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "query": "为什么二叉搜索树会退化成链表，怎么解决？",
+  "topK": 5
+}
+
+### 9. Hybrid RRF Search scoped by COURSE_NODE and optional materialId
+POST {{baseUrl}}/api/v1/enrollments/{{enrollmentId}}/materials/search
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "query": "Redis ZSET 跳表",
+  "topK": 5,
+  "materialId": {{materialId}},
+  "targetNodeType": "COURSE_NODE",
+  "targetNodeId": {{courseNodeId}}
+}

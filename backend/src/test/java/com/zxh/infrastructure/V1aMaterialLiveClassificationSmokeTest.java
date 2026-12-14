@@ -82,6 +82,8 @@ class V1aMaterialLiveClassificationSmokeTest {
         registerIfPresent(registry, "spring.ai.model.chat", "AI_CHAT_PROVIDER");
         registerIfPresent(registry, "spring.ai.model.embedding", "AI_EMBEDDING_PROVIDER");
         registerIfPresent(registry, "spring.ai.dashscope.enabled", "AI_DASHSCOPE_ENABLED");
+        registerIfPresent(registry, "spring.ai.dashscope.api-key", "DASHSCOPE_API_KEY");
+        registerIfPresent(registry, "spring.ai.openai.api-key", "AI_OPENAI_API_KEY");
         registerIfPresent(registry, "spring.ai.openai.chat.base-url", "AI_OPENAI_CHAT_BASE_URL");
         registerIfPresent(registry, "spring.ai.openai.chat.api-key", "AI_OPENAI_CHAT_API_KEY");
         registerIfPresent(registry, "spring.ai.openai.chat.options.model", "AI_OPENAI_CHAT_MODEL");
@@ -118,8 +120,12 @@ class V1aMaterialLiveClassificationSmokeTest {
 
     @Test
     void shouldClassifyRealMaterialEndToEndViaDeepSeekWhenKeyConfigured() throws Exception {
-        String chatKey = resolveConfig("AI_OPENAI_CHAT_API_KEY");
-        Assumptions.assumeTrue(isRealApiKey(chatKey), "Skipping V1a live DeepSeek smoke test: no real chat API key configured");
+        String chatKey = firstNonBlank(resolveConfig("AI_OPENAI_CHAT_API_KEY"), resolveConfig("AI_OPENAI_API_KEY"));
+        String embeddingKey = firstNonBlank(resolveConfig("AI_OPENAI_EMBEDDING_API_KEY"), resolveConfig("AI_OPENAI_API_KEY"));
+        Assumptions.assumeTrue(
+                isRealApiKey(chatKey) && isRealApiKey(embeddingKey),
+                "Skipping V1a live DeepSeek + Embedding smoke test: chat or embedding API key not configured"
+        );
 
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -185,7 +191,14 @@ class V1aMaterialLiveClassificationSmokeTest {
         assertThat(processed.aiInferReason()).isNotBlank();
         assertThat(processed.classificationStatus()).isEqualTo(ClassificationStatus.AUTO_PASSED);
         assertThat(processed.confirmedTag()).isEqualTo(MaterialTag.LECTURE_NOTES);
-        assertThat(processed.parsingStatus()).isEqualTo(ParsingStatus.CLASSIFICATION_READY);
+        assertThat(processed.parsingStatus()).isEqualTo(ParsingStatus.COMPLETED);
+    }
+
+    private static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary;
+        }
+        return fallback;
     }
 
     private static void registerIfPresent(DynamicPropertyRegistry registry, String springProperty, String envKey) {

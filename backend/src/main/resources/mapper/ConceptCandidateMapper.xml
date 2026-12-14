@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zxh.infrastructure.persistence.ConceptCandidateMapper">
+
+    <resultMap id="ConceptCandidateRecordResultMap" type="com.zxh.infrastructure.persistence.ConceptCandidateRecord">
+        <id property="candidateId" column="candidate_id"/>
+        <result property="enrollmentId" column="enrollment_id"/>
+        <result property="studentId" column="student_id"/>
+        <result property="sourceMaterialId" column="source_material_id"/>
+        <result property="sourceItemId" column="source_item_id"/>
+        <result property="suggestedTitle" column="suggested_title"/>
+        <result property="suggestedDescription" column="suggested_description"/>
+        <result property="status" column="status"/>
+        <result property="resolvedExtNodeId" column="resolved_ext_node_id"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        candidate_id,
+        enrollment_id,
+        student_id,
+        source_material_id,
+        source_item_id,
+        suggested_title,
+        suggested_description,
+        status,
+        resolved_ext_node_id,
+        created_at,
+        updated_at
+    </sql>
+
+    <delete id="deleteBySourceMaterialId" parameterType="long">
+        DELETE FROM concept_candidates
+        WHERE source_material_id = #{sourceMaterialId}
+    </delete>
+
+    <insert id="insertBatch">
+        INSERT INTO concept_candidates (
+            enrollment_id,
+            student_id,
+            source_material_id,
+            source_item_id,
+            suggested_title,
+            suggested_description,
+            status,
+            resolved_ext_node_id
+        ) VALUES
+        <foreach collection="candidates" item="c" separator=",">
+            (
+                #{c.enrollmentId},
+                #{c.studentId},
+                #{c.sourceMaterialId},
+                #{c.sourceItemId, jdbcType=BIGINT},
+                #{c.suggestedTitle},
+                #{c.suggestedDescription, jdbcType=VARCHAR},
+                #{c.status},
+                #{c.resolvedExtNodeId, jdbcType=BIGINT}
+            )
+        </foreach>
+    </insert>
+
+    <select id="findPendingByEnrollmentId" parameterType="long" resultMap="ConceptCandidateRecordResultMap">
+        SELECT <include refid="Base_Column_List"/>
+        FROM concept_candidates
+        WHERE enrollment_id = #{enrollmentId}
+          AND status = 'PENDING'
+        ORDER BY created_at DESC, candidate_id DESC
+    </select>
+
+</mapper>

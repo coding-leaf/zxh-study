@@ -97,6 +97,18 @@ public class MyBatisAsyncJobRepositoryAdapter implements AsyncJobRepositoryPort 
     }
 
     @Override
+    public boolean extendLease(long jobId, String workerId, int expectedAttemptCount, Duration leaseDuration) {
+        if (workerId == null || workerId.isBlank()) {
+            throw new IllegalArgumentException("workerId must not be blank");
+        }
+        if (leaseDuration == null || leaseDuration.isZero() || leaseDuration.isNegative()) {
+            throw new IllegalArgumentException("leaseDuration must be positive");
+        }
+        double leaseSeconds = leaseDuration.toNanos() / 1_000_000_000.0d;
+        return asyncJobMapper.extendLease(jobId, workerId, expectedAttemptCount, leaseSeconds) > 0;
+    }
+
+    @Override
     public boolean markSucceeded(long jobId, String workerId, int expectedAttemptCount) {
         return asyncJobMapper.markSucceeded(jobId, workerId, expectedAttemptCount) > 0;
     }
