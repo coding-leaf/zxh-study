@@ -53,6 +53,7 @@ import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -61,7 +62,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -114,6 +117,7 @@ class V1aMaterialIngestionIntegrationTest {
     static final class CountingRealParserPort implements ParserPort {
         private final ApacheDocumentParserAdapter delegate;
         final AtomicInteger callCount = new AtomicInteger();
+        final AtomicReference<Runnable> afterExtractHook = new AtomicReference<>();
 
         CountingRealParserPort(ApacheDocumentParserAdapter delegate) {
             this.delegate = delegate;
@@ -122,11 +126,17 @@ class V1aMaterialIngestionIntegrationTest {
         @Override
         public ParsedDocument extract(MaterialFileType fileType, InputStream content) {
             callCount.incrementAndGet();
-            return delegate.extract(fileType, content);
+            ParsedDocument result = delegate.extract(fileType, content);
+            Runnable hook = afterExtractHook.getAndSet(null);
+            if (hook != null) {
+                hook.run();
+            }
+            return result;
         }
 
         void reset() {
             callCount.set(0);
+            afterExtractHook.set(null);
         }
     }
 
@@ -190,6 +200,7 @@ class V1aMaterialIngestionIntegrationTest {
     private final CountingRealParserPort parserPort;
     private final ControllableAiPort aiPort;
     private final GlobalExceptionHandler globalExceptionHandler;
+    private final MaterialIngestionGraph materialIngestionGraph;
 
     @Autowired
     V1aMaterialIngestionIntegrationTest(
@@ -203,7 +214,8 @@ class V1aMaterialIngestionIntegrationTest {
             StoragePort storagePort,
             CountingRealParserPort parserPort,
             ControllableAiPort aiPort,
-            GlobalExceptionHandler globalExceptionHandler
+            GlobalExceptionHandler globalExceptionHandler,
+            MaterialIngestionGraph materialIngestionGraph
     ) {
         this.mockMvc = mockMvc;
         this.objectMapper = objectMapper;
@@ -216,6 +228,7 @@ class V1aMaterialIngestionIntegrationTest {
         this.parserPort = parserPort;
         this.aiPort = aiPort;
         this.globalExceptionHandler = globalExceptionHandler;
+        this.materialIngestionGraph = materialIngestionGraph;
     }
 
     @BeforeEach
@@ -227,6 +240,26 @@ class V1aMaterialIngestionIntegrationTest {
         }
         parserPort.reset();
         aiPort.reset();
+        cleanStorageTempDir();
+    }
+
+    private static void cleanStorageTempDir() {
+        Path materialsDir = storageTempDir.resolve("materials");
+        if (!Files.exists(materialsDir)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(materialsDir)) {
+            walk.sorted(Comparator.reverseOrder())
+                    .forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException ignored) {
+                            // best-effort test cleanup
+                        }
+                    });
+        } catch (IOException ignored) {
+            // best-effort test cleanup
+        }
     }
 
     @Test
@@ -562,6 +595,125 @@ class V1aMaterialIngestionIntegrationTest {
         Material failedMat2 = materialRepositoryPort.findById(uploaded2.materialId()).orElseThrow();
         assertThat(failedMat2.parsingStatus()).isEqualTo(ParsingStatus.FAILED);
         assertThat(failedMat2.failureCode()).isEqualTo(ErrorCode.JOB_LEASE_EXPIRED.code());
+    }
+
+    @Test
+    void shouldProtectSettledStatesFromDeadLetterAndPreventAwaitingConfirmRegressionOnCrashReentry() throws Exception {
+        String token = registerAndLogin("guard_user", "guard@example.com");
+        long enrollmentId = enroll(token, 1L);
+
+        // Case 1: Material already reached CLASSIFICATION_READY -> dead-letter callback MUST NOT overwrite it to FAILED
+        aiPort.responder.set((sys, user) -> new MaterialIngestionGraph.ClassificationAiReply(
+                MaterialTag.LECTURE_NOTES.name(),
+                new BigDecimal("0.95"),
+                "标准讲义笔记"
+        ));
+        MockMultipartFile readyMd = new MockMultipartFile(
+                "file",
+                "ready-guard.md",
+                "text/markdown",
+                "# 堆与优先队列\n二叉堆是一棵完全二叉树，父节点优先级总是高于子节点，插入与弹出堆顶时间复杂度为 O(log n)。".getBytes(StandardCharsets.UTF_8)
+        );
+        UploadedMaterial readyUploaded = uploadMaterial(token, enrollmentId, readyMd, MaterialTag.LECTURE_NOTES, "堆讲义");
+        assertThat(asyncJobWorker.pollAndProcessOnce("guard-worker-1")).isTrue();
+        assertThat(materialRepositoryPort.findById(readyUploaded.materialId()).orElseThrow().parsingStatus())
+                .isEqualTo(ParsingStatus.CLASSIFICATION_READY);
+
+        // Simulate crash before markSucceeded on last attempt -> lease expiry moves job to DEAD_LETTER & calls onDeadLetter
+        jdbcTemplate.update(
+                "UPDATE async_jobs SET status = 'RUNNING', attempt_count = 3, max_attempts = 3, lease_until = NOW() - INTERVAL '10 seconds', locked_by = 'crashed-before-ack' WHERE job_id = ?",
+                readyUploaded.jobId()
+        );
+        assertThat(asyncJobWorker.reclaimExpiredLeases()).isEqualTo(1);
+        assertThat(asyncJobRepositoryPort.findById(readyUploaded.jobId()).orElseThrow().status())
+                .isEqualTo(JobStatus.DEAD_LETTER);
+
+        Material stillReady = materialRepositoryPort.findById(readyUploaded.materialId()).orElseThrow();
+        assertThat(stillReady.parsingStatus()).isEqualTo(ParsingStatus.CLASSIFICATION_READY);
+        assertThat(stillReady.failureCode()).isNull();
+
+        // Case 2: Material already in AWAITING_CONFIRM -> crash re-entry MUST skip (0 AI calls, no EXTRACTING regression)
+        // AND dead-letter callback MUST NOT overwrite AWAITING_CONFIRM to FAILED
+        aiPort.reset();
+        aiPort.responder.set((sys, user) -> new MaterialIngestionGraph.ClassificationAiReply(
+                MaterialTag.EXERCISE_SET.name(),
+                new BigDecimal("0.91"),
+                "这是一套练习题"
+        ));
+        MockMultipartFile awaitingMd = new MockMultipartFile(
+                "file",
+                "awaiting-guard.md",
+                "text/markdown",
+                "# 练习题集\n1. 证明快速排序平均时间复杂度为 O(n log n)。\n2. 写出非递归中序遍历代码并分析空间复杂度。".getBytes(StandardCharsets.UTF_8)
+        );
+        UploadedMaterial awaitingUploaded = uploadMaterial(token, enrollmentId, awaitingMd, MaterialTag.LECTURE_NOTES, "待确认练习");
+        assertThat(asyncJobWorker.pollAndProcessOnce("guard-worker-2")).isTrue();
+        assertThat(aiPort.chatCallCount.get()).isEqualTo(1);
+
+        Material awaitingBefore = materialRepositoryPort.findById(awaitingUploaded.materialId()).orElseThrow();
+        assertThat(awaitingBefore.parsingStatus()).isEqualTo(ParsingStatus.AWAITING_CONFIRM);
+
+        // Re-entering MaterialIngestionGraph after crash before markSucceeded MUST NOT regress status or call AI again
+        materialIngestionGraph.execute(awaitingUploaded.materialId());
+        assertThat(aiPort.chatCallCount.get()).isEqualTo(1);
+        Material awaitingAfterReentry = materialRepositoryPort.findById(awaitingUploaded.materialId()).orElseThrow();
+        assertThat(awaitingAfterReentry.parsingStatus()).isEqualTo(ParsingStatus.AWAITING_CONFIRM);
+        assertThat(awaitingAfterReentry.versionNo()).isEqualTo(awaitingBefore.versionNo());
+
+        // Lease expiry into DEAD_LETTER MUST NOT overwrite AWAITING_CONFIRM to FAILED
+        jdbcTemplate.update(
+                "UPDATE async_jobs SET status = 'RUNNING', attempt_count = 3, max_attempts = 3, lease_until = NOW() - INTERVAL '10 seconds', locked_by = 'crashed-before-ack' WHERE job_id = ?",
+                awaitingUploaded.jobId()
+        );
+        assertThat(asyncJobWorker.reclaimExpiredLeases()).isEqualTo(1);
+
+        Material stillAwaiting = materialRepositoryPort.findById(awaitingUploaded.materialId()).orElseThrow();
+        assertThat(stillAwaiting.parsingStatus()).isEqualTo(ParsingStatus.AWAITING_CONFIRM);
+        assertThat(stillAwaiting.failureCode()).isNull();
+    }
+
+    @Test
+    void shouldShortCircuitClassifyOnCasConflictAndStrictlyCapMultiBlockDocxAt200kChars() throws Exception {
+        String token = registerAndLogin("cas_cap_user", "cas_cap@example.com");
+        long enrollmentId = enroll(token, 1L);
+
+        // Part A: Concurrent version bump between extract_and_gate and classify_and_triage MUST short-circuit without calling AiPort
+        MockMultipartFile md = new MockMultipartFile(
+                "file",
+                "cas-conflict.md",
+                "text/markdown",
+                "# 操作系统进程调度\n时间片轮转算法为每个就绪进程分配固定时间片，兼顾响应时间与公平性，避免饥饿现象。".getBytes(StandardCharsets.UTF_8)
+        );
+        UploadedMaterial uploaded = uploadMaterial(token, enrollmentId, md, MaterialTag.LECTURE_NOTES, "进程调度讲义");
+        parserPort.afterExtractHook.set(() ->
+                jdbcTemplate.update("UPDATE materials SET version_no = version_no + 1 WHERE material_id = ?", uploaded.materialId())
+        );
+
+        assertThat(asyncJobWorker.pollAndProcessOnce("cas-worker")).isTrue();
+        assertThat(aiPort.chatCallCount.get()).isZero();
+        Material afterCasSkip = materialRepositoryPort.findById(uploaded.materialId()).orElseThrow();
+        assertThat(afterCasSkip.parsingStatus()).isEqualTo(ParsingStatus.EXTRACTING);
+
+        // Part B: Multi-paragraph DOCX exceeding 200,000 chars MUST strictly truncate to <= 200,000 chars (no off-by-1)
+        String block1 = generatePseudoRandomText(120_000, 42L);
+        String block2 = generatePseudoRandomText(120_000, 99L);
+        byte[] largeDocxBytes = createRealDocx(block1, block2);
+        ParsedDocument parsed = parserPort.extract(MaterialFileType.DOCX, new ByteArrayInputStream(largeDocxBytes));
+        assertThat(parsed.truncated()).isTrue();
+        assertThat(parsed.totalChars()).isEqualTo(ApacheDocumentParserAdapter.MAX_EXTRACTED_CHARS);
+        assertThat(parsed.fullText().length()).isEqualTo(ApacheDocumentParserAdapter.MAX_EXTRACTED_CHARS);
+    }
+
+    private static String generatePseudoRandomText(int length, long seed) {
+        String alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
+        Random random = new Random(seed);
+        StringBuilder sb = new StringBuilder(length);
+        for (int i = 0; i < length; i++) {
+            sb.append(alphabet.charAt(random.nextInt(alphabet.length())));
+        }
+        return sb.toString().trim().length() == length
+                ? sb.toString()
+                : "X" + sb.substring(1, length - 1) + "Z";
     }
 
     private String registerAndLogin(String username, String email) throws Exception {

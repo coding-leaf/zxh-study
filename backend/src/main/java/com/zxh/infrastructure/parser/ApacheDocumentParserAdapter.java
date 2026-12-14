@@ -110,11 +110,6 @@ public class ApacheDocumentParserAdapter implements ParserPort {
                 boolean truncated = false;
 
                 for (int page = 1; page <= pageCount; page++) {
-                    int remaining = MAX_EXTRACTED_CHARS - fullText.length();
-                    if (remaining <= 0) {
-                        truncated = true;
-                        break;
-                    }
                     stripper.setStartPage(page);
                     stripper.setEndPage(page);
                     String pageText = stripper.getText(document);
@@ -125,12 +120,18 @@ public class ApacheDocumentParserAdapter implements ParserPort {
                     if (trimmed.isEmpty()) {
                         continue;
                     }
+                    int separatorCost = fullText.isEmpty() ? 0 : 1;
+                    int remaining = MAX_EXTRACTED_CHARS - fullText.length() - separatorCost;
+                    if (remaining <= 0) {
+                        truncated = true;
+                        break;
+                    }
                     String effectivePageText = trimmed;
                     if (effectivePageText.length() > remaining) {
                         effectivePageText = effectivePageText.substring(0, remaining);
                         truncated = true;
                     }
-                    if (!fullText.isEmpty()) {
+                    if (separatorCost > 0) {
                         fullText.append('\n');
                     }
                     fullText.append(effectivePageText);
@@ -177,20 +178,21 @@ public class ApacheDocumentParserAdapter implements ParserPort {
             int sectionIdx = 0;
 
             for (IBodyElement element : document.getBodyElements()) {
-                int remaining = MAX_EXTRACTED_CHARS - fullText.length();
-                if (remaining <= 0) {
-                    truncated = true;
-                    break;
-                }
                 String blockText = extractBodyElementText(element);
                 if (blockText.isEmpty()) {
                     continue;
+                }
+                int separatorCost = fullText.isEmpty() ? 0 : 1;
+                int remaining = MAX_EXTRACTED_CHARS - fullText.length() - separatorCost;
+                if (remaining <= 0) {
+                    truncated = true;
+                    break;
                 }
                 if (blockText.length() > remaining) {
                     blockText = blockText.substring(0, remaining);
                     truncated = true;
                 }
-                if (!fullText.isEmpty()) {
+                if (separatorCost > 0) {
                     fullText.append('\n');
                 }
                 fullText.append(blockText);

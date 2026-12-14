@@ -171,7 +171,8 @@ public class MaterialIngestionGraph {
                             AsyncEdgeAction.edge_async(this::routeAfterClassify),
                             Map.of(
                                     NODE_MARK_AUTO_PASSED, NODE_MARK_AUTO_PASSED,
-                                    NODE_PAUSE_AWAITING_CONFIRM, NODE_PAUSE_AWAITING_CONFIRM
+                                    NODE_PAUSE_AWAITING_CONFIRM, NODE_PAUSE_AWAITING_CONFIRM,
+                                    StateGraph.END, StateGraph.END
                             )
                     )
                     .addEdge(NODE_MARK_AUTO_PASSED, StateGraph.END)
@@ -194,8 +195,7 @@ public class MaterialIngestionGraph {
                 return null;
             }
             Material current = existingOpt.get();
-            if (current.parsingStatus().isTerminal()
-                    || current.parsingStatus() == ParsingStatus.CLASSIFICATION_READY) {
+            if (isAlreadySettledForV1a(current.parsingStatus())) {
                 return current;
             }
             if (current.parsingStatus() != ParsingStatus.EXTRACTING) {
@@ -219,8 +219,7 @@ public class MaterialIngestionGraph {
                     KEY_FINAL_PARSING_STATUS, "NOT_FOUND"
             );
         }
-        if (prepared.parsingStatus().isTerminal()
-                || prepared.parsingStatus() == ParsingStatus.CLASSIFICATION_READY) {
+        if (isAlreadySettledForV1a(prepared.parsingStatus())) {
             log.info("Material already in {} state, skipping ingestion: materialId={}",
                     prepared.parsingStatus(), materialId);
             return Map.of(
@@ -296,10 +295,21 @@ public class MaterialIngestionGraph {
         String sidecarKey = state.value(KEY_SIDECAR_KEY, String.class)
                 .orElseThrow(() -> new IllegalStateException("sidecarKey missing in state"));
 
-        // Short TX: advance parsing_status -> CLASSIFYING BEFORE calling external AiPort
-        int currentVersionNo = Boolean.TRUE.equals(transactionTemplate.execute(tx ->
+        // Short TX: advance parsing_status -> CLASSIFYING BEFORE calling external AiPort.
+        // If CAS fails (stale version), short-circuit immediately so we never burn AI tokens on stale state.
+        boolean movedToClassifying = Boolean.TRUE.equals(transactionTemplate.execute(tx ->
                 materialRepositoryPort.casUpdateParsingStatus(materialId, expectedVersionNo, ParsingStatus.CLASSIFYING)
-        )) ? expectedVersionNo + 1 : expectedVersionNo;
+        ));
+        if (!movedToClassifying) {
+            log.warn("CAS update to CLASSIFYING failed (stale version); short-circuiting without calling AiPort: materialId={}, expectedVersionNo={}",
+                    materialId, expectedVersionNo);
+            return Map.of(
+                    KEY_VERSION_NO, (long) expectedVersionNo,
+                    KEY_ROUTE, StateGraph.END,
+                    KEY_FINAL_PARSING_STATUS, "CAS_SKIPPED"
+            );
+        }
+        int currentVersionNo = expectedVersionNo + 1;
 
         ParsedDocument parsedDoc = tryReadSidecar(sidecarKey);
         if (parsedDoc == null) {
@@ -342,12 +352,18 @@ public class MaterialIngestionGraph {
         nextState.put(KEY_AI_CONFIDENCE, confidence.toPlainString());
         nextState.put(KEY_AI_INFER_REASON, reason);
         nextState.put(KEY_AUTO_PASSED, autoPass);
+        nextState.put(KEY_ROUTE, autoPass ? NODE_MARK_AUTO_PASSED : NODE_PAUSE_AWAITING_CONFIRM);
         return nextState;
     }
 
     private String routeAfterClassify(OverAllState state) {
-        boolean autoPass = state.value(KEY_AUTO_PASSED, Boolean.class).orElse(Boolean.FALSE);
-        return autoPass ? NODE_MARK_AUTO_PASSED : NODE_PAUSE_AWAITING_CONFIRM;
+        return state.value(KEY_ROUTE, String.class).orElse(StateGraph.END);
+    }
+
+    private static boolean isAlreadySettledForV1a(ParsingStatus status) {
+        return status.isTerminal()
+                || status == ParsingStatus.CLASSIFICATION_READY
+                || status == ParsingStatus.AWAITING_CONFIRM;
     }
 
     private Map<String, Object> markAutoPassed(OverAllState state) {

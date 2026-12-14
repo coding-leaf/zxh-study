@@ -101,30 +101,31 @@ public class MaterialUploadService {
         // Step 1 (OUTSIDE DB TX): single-pass streaming SHA-256 + persist to unique UUID path
         StoredObject stored = storagePort.storeStreamWithSha256(uniqueObjectKey, contentStream, MAX_FILE_SIZE_BYTES);
 
-        // Step 2: Redis SET NX EX 10s anti-double-click + PG dedup pre-check
+        // Step 2 & Step 3 inside a unified try/catch:
+        // Any Redis/PG/TX failure cleans up ONLY this request's unique UUID file, and releases Redis lock on non-CONFLICT errors.
         String dedupKey = enrollment.enrollmentId() + ":" + stored.sha256Hex();
-        boolean lockAcquired = uploadDedupLockPort.tryAcquire(dedupKey, DEDUP_LOCK_TTL);
-        if (!lockAcquired) {
-            storagePort.deleteQuietly(uniqueObjectKey);
-            throw new BizException(
-                    ErrorCode.CONFLICT,
-                    "相同内容的资料正在提交，请勿重复上传",
-                    "Redis dedup lock rejected duplicate upload: dedupKey=" + dedupKey
-            );
-        }
-
-        if (materialRepositoryPort.findByEnrollmentAndSha256(enrollment.enrollmentId(), stored.sha256Hex()).isPresent()) {
-            storagePort.deleteQuietly(uniqueObjectKey);
-            throw new BizException(
-                    ErrorCode.CONFLICT,
-                    "该课程下已上传过相同内容的资料，请勿重复上传",
-                    "Duplicate material detected before TX: enrollmentId=" + enrollment.enrollmentId()
-                            + ", sha256=" + stored.sha256Hex()
-            );
-        }
-
-        // Step 3: Short DB TX inserting materials + async_jobs; compensate ONLY this request's UUID file on failure.
+        boolean lockAcquired = false;
         try {
+            // Step 2: Redis SET NX EX 10s anti-double-click + PG dedup pre-check
+            lockAcquired = uploadDedupLockPort.tryAcquire(dedupKey, DEDUP_LOCK_TTL);
+            if (!lockAcquired) {
+                throw new BizException(
+                        ErrorCode.CONFLICT,
+                        "相同内容的资料正在提交，请勿重复上传",
+                        "Redis dedup lock rejected duplicate upload: dedupKey=" + dedupKey
+                );
+            }
+
+            if (materialRepositoryPort.findByEnrollmentAndSha256(enrollment.enrollmentId(), stored.sha256Hex()).isPresent()) {
+                throw new BizException(
+                        ErrorCode.CONFLICT,
+                        "该课程下已上传过相同内容的资料，请勿重复上传",
+                        "Duplicate material detected before TX: enrollmentId=" + enrollment.enrollmentId()
+                                + ", sha256=" + stored.sha256Hex()
+                );
+            }
+
+            // Step 3: Short DB TX inserting materials + async_jobs; compensate ONLY this request's UUID file on failure.
             UploadResult result = transactionTemplate.execute(status -> {
                 Material toInsert = new Material(
                         0L,
@@ -164,9 +165,9 @@ public class MaterialUploadService {
             }
             return result;
         } catch (RuntimeException ex) {
-            log.warn("Material upload DB transaction failed; cleaning up orphan UUID objectKey={}", uniqueObjectKey, ex);
+            log.warn("Material upload failed after file write; cleaning up orphan UUID objectKey={}", uniqueObjectKey, ex);
             storagePort.deleteQuietly(uniqueObjectKey);
-            if (!(ex instanceof BizException biz && biz.errorCode() == ErrorCode.CONFLICT)) {
+            if (lockAcquired && !(ex instanceof BizException biz && biz.errorCode() == ErrorCode.CONFLICT)) {
                 uploadDedupLockPort.releaseQuietly(dedupKey);
             }
             throw ex;

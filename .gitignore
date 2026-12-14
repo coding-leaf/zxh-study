@@ -28,13 +28,13 @@ logs/
 backend/logs/
 
 # Local file/object storage & runtime data
-storage/
-uploads/
-data/
-backend/storage/
-backend/uploads/
-backend/data/
-deploy/data/
+/storage/
+/uploads/
+/data/
+/backend/storage/
+/backend/uploads/
+/backend/data/
+/deploy/data/
 
 # IDEs & Editors
 .idea/
