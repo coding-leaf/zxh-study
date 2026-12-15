@@ -75,4 +75,20 @@ class LayerArchitectureTest {
                     "org.apache.ibatis..",
                     "org.mybatis.."
             );
+
+    @ArchTest
+    static final ArchRule agentModuleMustOnlyUseApplicationServicesAndAllowedPortsNeverRepositoriesOrDb = noClasses()
+            .that().resideInAPackage("com.zxh.application.agent..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage(
+                    "com.zxh.infrastructure..",
+                    "org.apache.ibatis..",
+                    "org.mybatis..",
+                    "org.springframework.jdbc..",
+                    "org.springframework.data.redis..",
+                    "java.sql..",
+                    "javax.sql.."
+            )
+            .orShould().dependOnClassesThat()
+            .haveSimpleNameEndingWith("RepositoryPort");
 }

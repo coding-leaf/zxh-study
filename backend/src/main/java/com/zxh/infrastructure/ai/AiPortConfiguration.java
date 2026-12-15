@@ -2,6 +2,7 @@ package com.zxh.infrastructure.ai;
 
 import com.zxh.domain.port.AiPort;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.restclient.RestClientCustomizer;
@@ -30,8 +31,12 @@ public class AiPortConfiguration {
     }
 
     @Bean
-    SpringAiInvocation springAiModelInvoker(ChatClient.Builder chatClientBuilder, EmbeddingModel embeddingModel) {
-        return new SpringAiModelInvoker(chatClientBuilder, embeddingModel);
+    SpringAiInvocation springAiModelInvoker(
+            ChatClient.Builder chatClientBuilder,
+            ChatModel chatModel,
+            EmbeddingModel embeddingModel
+    ) {
+        return new SpringAiModelInvoker(chatClientBuilder, chatModel, embeddingModel);
     }
 
     @Bean(destroyMethod = "close")

@@ -193,6 +193,29 @@ public class ResilientAiPortAdapter implements AiPort, AutoCloseable {
         return embeddingModelVersion;
     }
 
+    @Override
+    public AiChatTurnResult chatTurn(AiChatTurnRequest request) {
+        if (request == null) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "chatTurn request must not be null");
+        }
+        if (request.messages() == null || request.messages().isEmpty()) {
+            throw new BizException(ErrorCode.BAD_REQUEST, "messages must not be empty");
+        }
+        return executeWithResilience("chatTurn", () -> {
+            AiChatTurnResult result = invocation.chatTurn(request);
+            if (result == null
+                    || ((result.content() == null || result.content().isBlank()) && !result.hasToolCalls())) {
+                throw new BizException(
+                        ErrorCode.AI_UPSTREAM_ERROR,
+                        null,
+                        "AI chatTurn returned empty response",
+                        null
+                );
+            }
+            return result;
+        });
+    }
+
     public CircuitBreaker.State circuitBreakerState() {
         return circuitBreaker.getState();
     }
